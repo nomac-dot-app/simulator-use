@@ -1,8 +1,16 @@
-import { elapsed, getJob, waitFor } from "../engine/jobs.ts";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { elapsed, getJob, sinceEnded, waitFor } from "../engine/jobs.ts";
 import { ToolError } from "../errors.ts";
 import type { Tool } from "./types.ts";
 
 const WAIT_MS = 40_000;
+/** Reads of a finished job's result that answer at once; each later one waits REPEAT_WAIT_MS first. */
+const QUICK_READS = 3;
+/** How long a read past QUICK_READS waits: an agent stuck reading a finished job in a loop, each time the same answer, slows down. */
+export const REPEAT_WAIT_MS = 10_000;
+/** The wait before a repeated read; tests replace it. */
+export const pace = { wait: (ms: number) => delay(ms, undefined, { ref: false }) };
 
 const find = (id: unknown, cli: boolean) => {
   const job = getJob(id as string | undefined);
@@ -26,8 +34,15 @@ export const jobStatus: Tool = {
   positional: ["job_id"],
   async run(args, context) {
     const job = find(args.job_id, context.waitForJobs);
+    const endedBefore = job.result !== undefined;
     const done = await waitFor(job, WAIT_MS);
-    if (done) return done;
+    if (done) {
+      job.reads = (job.reads ?? 0) + 1;
+      // A job that ends during this call's wait answers at once, as it is.
+      if (!endedBefore) return done;
+      if (job.reads > QUICK_READS) await pace.wait(REPEAT_WAIT_MS);
+      return { ...done, text: `${job.title} (${job.id}) ended ${sinceEnded(job)} ago. This is its final result; job_status again gives the same answer, so move on.\n${done.text}` };
+    }
     const tail = job.tail.slice(-5).join("\n");
     return {
       text: `${job.title}: ${job.step}, ${elapsed(job)} so far (${job.id}).${tail ? `\nLast lines:\n${tail}` : ""}${job.log ? `\nFull log: ${job.log}` : ""}\nNext: job_status again, or job_cancel.`,

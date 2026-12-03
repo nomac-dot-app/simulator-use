@@ -4,9 +4,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { run } from "../src/engine/exec.ts";
 import { getJob, startJob, waitFor } from "../src/engine/jobs.ts";
+import { jobCancel, jobStatus, pace } from "../src/tools/jobs.ts";
 import { buildCommand, clamped, deploymentTarget, findProject, formatIssue, knownFix, laterVersion, parseIssue, targetTooNew } from "../src/engine/xcode.ts";
 import { ToolError } from "../src/errors.ts";
 
@@ -130,6 +132,78 @@ test("a job answers when done, reports progress meanwhile, and says stopped when
     throw new ToolError("No scheme.", "Pass scheme.");
   });
   assert.deepEqual(await waitFor(failing, 1000), { text: "No scheme.\nNext: Pass scheme.", isError: true });
+});
+
+const FINAL = (title: string, id: string, ago: string) => `${title} (${id}) ended ${ago} ago. This is its final result; job_status again gives the same answer, so move on.\n`;
+
+test("job_status answers a job that ends during its wait as before; later reads say it ended and keep every part", async (t) => {
+  const hold = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(hold));
+  const waits: number[] = [];
+  t.mock.method(pace, "wait", async (ms: number) => void waits.push(ms));
+  const image = { data: Buffer.from("jpeg"), mimeType: "image/jpeg" as const };
+  let release!: () => void;
+  const job = startJob("Build and run", async () => {
+    await new Promise<void>((r) => (release = r));
+    return { text: "Demo is running.", image };
+  });
+
+  const first = jobStatus.run({ job_id: job.id }, { waitForJobs: false });
+  await delay(10);
+  release();
+  // The first answer is the result itself: no line before it, no wait.
+  assert.equal(await first, job.result);
+  assert.deepEqual(await first, { text: "Demo is running.", image });
+
+  job.ended = Date.now() - 125_000;
+  const again = await jobStatus.run({ job_id: job.id }, { waitForJobs: false });
+  assert.equal(again.text, `${FINAL("Build and run", job.id, "2 min 5 s")}Demo is running.`);
+  assert.equal(again.image, image, "the picture is kept");
+  assert.deepEqual(job.result, { text: "Demo is running.", image }, "the result kept for later reads is not changed");
+  assert.deepEqual(waits, []);
+
+  // A failed job's answer stays an error, with its line first.
+  const failing = startJob("Test", async () => {
+    throw new ToolError("No scheme.", "Pass scheme.");
+  });
+  await failing.done;
+  const failed = await jobStatus.run({ job_id: failing.id }, { waitForJobs: false });
+  assert.deepEqual(failed, { text: `${FINAL("Test", failing.id, "0 s")}No scheme.\nNext: Pass scheme.`, isError: true });
+});
+
+test("from the 4th read of a finished job's result, job_status waits 10 s before it answers", async (t) => {
+  const waits: number[] = [];
+  let resume: (() => void) | undefined;
+  t.mock.method(pace, "wait", (ms: number) => {
+    waits.push(ms);
+    return new Promise<void>((r) => (resume = r));
+  });
+  const job = startJob("Quick", async () => ({ text: "ok" }));
+  await job.done;
+  const read = () => jobStatus.run({ job_id: job.id }, { waitForJobs: false });
+
+  // Ended before the first read came in: every read says so, and the first three answer at once.
+  for (let i = 0; i < 3; i++) assert.equal((await read()).text, `${FINAL("Quick", job.id, "0 s")}ok`);
+  assert.deepEqual(waits, []);
+
+  let answered = false;
+  const fourth = read().then((r) => ((answered = true), r));
+  await delay(10);
+  assert.deepEqual(waits, [10_000]);
+  assert.equal(answered, false, "the 4th read waits before it answers");
+  resume!();
+  assert.equal((await fourth).text, `${FINAL("Quick", job.id, "0 s")}ok`);
+
+  const fifth = read();
+  await delay(10);
+  assert.deepEqual(waits, [10_000, 10_000]);
+  resume!();
+  await fifth;
+  assert.equal(job.reads, 5);
+
+  // job_cancel answers as before, and is not a read.
+  assert.deepEqual(await jobCancel.run({ job_id: job.id }, { waitForJobs: false }), { text: "Quick had already finished." });
+  assert.equal(job.reads, 5);
 });
 
 test("test failures from Xcode's result bundle: the test, ready for -only-testing, and file:line with its message", async () => {

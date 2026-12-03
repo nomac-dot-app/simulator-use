@@ -19,6 +19,10 @@ export type Job = {
   tail: string[];
   log?: string;
   result?: ToolResult;
+  /** When the result was set, for job_status to say how long ago the job ended. */
+  ended?: number;
+  /** How many times job_status has answered with the result. */
+  reads?: number;
   cancelled?: boolean;
   cancel?: () => void;
   done: Promise<ToolResult>;
@@ -84,6 +88,7 @@ export function startJob(title: string, work: (progress: Progress) => Promise<To
       // Whatever the stopped work reported (a build "fails" when killed), the truth is it was stopped.
       if (job.cancelled) result = { text: `${title} was stopped by job_cancel after ${elapsed(job)}.`, isError: true };
       job.result = result;
+      job.ended = Date.now();
       job.cancel = undefined;
       return result;
     });
@@ -100,10 +105,16 @@ export async function waitFor(job: Job, ms: number): Promise<ToolResult | undefi
   return Promise.race([job.done, delay(ms, undefined, { ref: false })]);
 }
 
-export const elapsed = (job: Job) => {
-  const s = Math.round((Date.now() - job.started) / 1000);
+/** How long since a moment, as the jobs' answers say it: "8 s", "2 min 5 s". */
+const since = (at: number) => {
+  const s = Math.round((Date.now() - at) / 1000);
   return s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
 };
+
+export const elapsed = (job: Job) => since(job.started);
+
+/** How long ago a job ended. */
+export const sinceEnded = (job: Job) => since(job.ended ?? Date.now());
 
 /** A call answers within this (40 s); longer work goes on as a job. */
 export const ANSWER_WITHIN_MS = (Number(setting("JOB_AFTER_S")) || 40) * 1000;
