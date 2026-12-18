@@ -445,6 +445,33 @@ export function packagesCurrent(project: Project, dir: string): boolean {
 }
 
 /**
+ * The scheme a workspace's packages are fetched with. xcodebuild -resolvePackageDependencies refuses a workspace
+ * without one ("If you specify a workspace then you must also specify a scheme"), and until December 19, 2026 every
+ * workspace with Swift packages failed there at once, its scheme given or not (Sauce Labs' My Demo App, a CocoaPods
+ * workspace). Xcode keeps one Package.resolved for a workspace and fetches all of it whichever scheme it is given. The
+ * one asked for when the workspace shares it, else its first shared scheme, read from disk (xcodebuild -list would
+ * fetch the packages itself); undefined when it shares none.
+ */
+export function packagesScheme(project: Project, wanted?: string): string | undefined {
+  const projects = new Set(readdirSync(project.dir).filter((e) => e.endsWith(".xcodeproj")).map((e) => join(project.dir, e)));
+  try {
+    const contents = readFileSync(join(project.path, "contents.xcworkspacedata"), "utf8");
+    for (const m of contents.matchAll(/location\s*=\s*"(?:group|container):([^"]+\.xcodeproj)"/g)) projects.add(resolve(project.dir, m[1]!));
+  } catch {
+    // No contents file: the projects beside it.
+  }
+  const shared = [project.path, ...projects].flatMap((p) => {
+    try {
+      return readdirSync(join(p, "xcshareddata", "xcschemes")).filter((f) => f.endsWith(".xcscheme")).map((f) => f.slice(0, -".xcscheme".length)).sort();
+    } catch {
+      return [];
+    }
+  });
+  if (wanted && shared.includes(wanted)) return wanted;
+  return shared.find((s) => !/^Pods-/.test(s)) ?? shared[0];
+}
+
+/**
  * xcodebuild's package options, the same for every read and the build: the packages in packagesDirFor, fetched with the
  * system's git; on NoMac's phone host without SwiftPM's shared cache, which lives in the pool user's home, wiped after
  * every phone (the packages themselves stay in the workspace), and without the keychain, which that user has none of.
@@ -485,21 +512,24 @@ async function readProject(head: string[], project: Project, xcode: Xcode | unde
  * comes in the job's progress; the next reads and builds, and on NoMac's phone host the account's next phones, find
  * them there. Answers a note when it fetched, nothing when there was nothing to fetch.
  */
-export async function ensurePackages(project: Project, steps?: Steps, xcode?: Xcode): Promise<string | undefined> {
+export async function ensurePackages(project: Project, steps?: Steps, xcode?: Xcode, wanted?: string): Promise<string | undefined> {
   const dir = packagesDirFor(project, xcode);
   if (!usesPackages(project) || packagesCurrent(project, dir)) return undefined;
-  if (!space.active()) return fetchPackages(project, dir, steps, xcode);
+  // A workspace that shares no scheme is fetched by its first read and its build, as Xcode does it.
+  const scheme = project.kind === "workspace" ? packagesScheme(project, wanted) : undefined;
+  if (project.kind === "workspace" && !scheme) return undefined;
+  if (!space.active()) return fetchPackages(project, dir, steps, xcode, scheme);
   // On NoMac's phone host: room first, and this project's cache is never cleared under the fetch.
   const release = space.hold("cache", derivedDataFor(project, xcode));
   try {
     await space.ensureRoom("build");
-    return await fetchPackages(project, dir, steps, xcode);
+    return await fetchPackages(project, dir, steps, xcode, scheme);
   } finally {
     release();
   }
 }
 
-async function fetchPackages(project: Project, dir: string, steps: Steps | undefined, xcode?: Xcode): Promise<string> {
+async function fetchPackages(project: Project, dir: string, steps: Steps | undefined, xcode?: Xcode, scheme?: string): Promise<string> {
   const derived = derivedDataFor(project, xcode);
   await mkdir(derived, { recursive: true });
   await keepNewest(derived, /^packages-\d+\.log$/, 4);
@@ -513,7 +543,7 @@ async function fetchPackages(project: Project, dir: string, steps: Steps | undef
   const what = total ? `${total} Swift package${total === 1 ? "" : "s"}` : "the Swift packages";
   steps?.step(`fetching ${what} (once: later builds reuse them)`);
   const started = Date.now();
-  const args = ["-resolvePackageDependencies", project.kind === "workspace" ? "-workspace" : "-project", project.path, ...packageArgs(project, xcode)];
+  const args = ["-resolvePackageDependencies", project.kind === "workspace" ? "-workspace" : "-project", project.path, ...(scheme ? ["-scheme", scheme] : []), ...packageArgs(project, xcode)];
   const [command, commandArgs] = clamped("xcodebuild", args);
   const out = createWriteStream(log);
   const child = spawn(command, commandArgs, { cwd: project.dir, detached: true, stdio: ["ignore", "pipe", "pipe"], env: xcodeEnv(xcode) });
@@ -768,7 +798,7 @@ export async function projectFor(path: string | undefined, scheme: string | unde
   const picked = await pickXcode(asked);
   const other = picked && !picked.default ? picked : undefined;
   // Its Swift packages first, once, where its builds keep them: xcodebuild -list reads the project with them.
-  const fetched = await ensurePackages(project, steps, other);
+  const fetched = await ensurePackages(project, steps, other, scheme ?? known?.scheme);
   if (fetched) note += `${fetched}\n`;
   const chosen = await pickScheme(project, scheme ?? known?.scheme, other);
   await setLastProject(project.path);

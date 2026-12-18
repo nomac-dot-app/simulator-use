@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { ToolError } from "../src/errors.ts";
-import { build, ensurePackages, packageArgs, packagesCurrent, packagesDirFor, pickScheme, projectFor, resolvedFile, resolvedPins, type Project } from "../src/engine/xcode.ts";
+import { build, ensurePackages, packageArgs, packagesCurrent, packagesDirFor, packagesScheme, pickScheme, projectFor, resolvedFile, resolvedPins, type Project } from "../src/engine/xcode.ts";
 import { setApplicationsDir } from "../src/engine/xcodes.ts";
 
 const pin = (identity: string, revision: string) => ({ identity, kind: "remoteSourceControl", location: `https://github.com/x/${identity}`, state: { revision, version: "1.0.0" } });
@@ -117,6 +117,44 @@ mkdir -p "${dir}/checkouts/RxSwift" "${dir}/checkouts/SnapKit"; printf '%s' '${s
     assert.equal(calls.length, 2);
     assert.equal(calls[1], `-list -json -project ${project.path} -clonedSourcePackagesDirPath ${dir} -skipPackageUpdates`);
   });
+});
+
+test("a workspace's packages are fetched with one of its shared schemes: the one asked for, else its first; none shared, the build fetches them", async () => {
+  // Sauce Labs' My Demo App (a CocoaPods workspace with Swift packages) failed here until December 19, 2026, its scheme given
+  const dir = mkdtempSync(join(tmpdir(), "su-packages-"));
+  const path = join(dir, "App.xcworkspace");
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(path, "contents.xcworkspacedata"), '<Workspace version = "1.0">\n<FileRef location = "group:App.xcodeproj"></FileRef>\n<FileRef location = "group:Pods/Pods.xcodeproj"></FileRef>\n</Workspace>\n');
+  mkdirSync(join(dir, "App.xcodeproj", "xcshareddata", "xcschemes"), { recursive: true });
+  writeFileSync(join(dir, "App.xcodeproj", "project.pbxproj"), "/* Begin XCRemoteSwiftPackageReference section */\n");
+  for (const s of ["My Demo App", "Another"]) writeFileSync(join(dir, "App.xcodeproj", "xcshareddata", "xcschemes", `${s}.xcscheme`), "<Scheme/>\n");
+  mkdirSync(join(dir, "Pods", "Pods.xcodeproj", "xcshareddata", "xcschemes"), { recursive: true });
+  writeFileSync(join(dir, "Pods", "Pods.xcodeproj", "xcshareddata", "xcschemes", "Pods-App.xcscheme"), "<Scheme/>\n");
+  const project: Project = { kind: "workspace", path, name: "App", dir };
+  mkdirSync(join(resolvedFile(project), ".."), { recursive: true });
+  writeFileSync(resolvedFile(project), JSON.stringify({ pins: [pin("rxswift", "aaa")], version: 3 }));
+  assert.equal(packagesScheme(project, "My Demo App"), "My Demo App");
+  assert.equal(packagesScheme(project), "Another", "the first shared one, by name, not a Pods scheme");
+  assert.equal(packagesScheme(project, "Nope"), "Another", "one it does not share: the scheme's own read says so later");
+  // as xcodebuild does: a workspace without a scheme is refused; with one, the whole workspace's packages are fetched
+  const fake = fakeXcodebuild(`case "$*" in *-workspace*-scheme*) ;; *-workspace*) echo "xcodebuild: error: If you specify a workspace then you must also specify a scheme.  Use -list to see the schemes in this workspace." >&2; exit 65 ;; esac
+for a; do [ "$prev" = -clonedSourcePackagesDirPath ] && out="$a"; prev="$a"; done
+mkdir -p "$out/checkouts/RxSwift"; printf '%s' '{"version":7,"object":{"dependencies":[{"packageRef":{"identity":"rxswift"},"state":{"checkoutState":{"revision":"aaa"}},"subpath":"RxSwift"}]}}' > "$out/workspace-state.json"`);
+  for (const [wanted, used] of [["My Demo App", "My Demo App"], [undefined, "Another"]] as const) {
+    await withSettings({ PATH: `${fake.bin}:${process.env.PATH}`, SIMULATOR_USE_CACHE_DIR: mkdtempSync(join(tmpdir(), "su-cache-")), SIMULATOR_USE_BUILD_CLAMP: undefined }, async () => {
+      assert.match((await ensurePackages(project, undefined, undefined, wanted))!, /^Fetched 1 Swift package in \d+\.\d s/);
+      const calls = readFileSync(fake.calls, "utf8").trim().split("\n");
+      assert.equal(calls.at(-1), `-resolvePackageDependencies -workspace ${path} -scheme ${used} -clonedSourcePackagesDirPath ${packagesDirFor(project)}`);
+    });
+  }
+  // a workspace that shares no scheme: nothing fetched first, nothing refused
+  rmSync(join(dir, "App.xcodeproj", "xcshareddata"), { recursive: true });
+  rmSync(join(dir, "Pods"), { recursive: true });
+  const before = readFileSync(fake.calls, "utf8");
+  await withSettings({ PATH: `${fake.bin}:${process.env.PATH}`, SIMULATOR_USE_CACHE_DIR: mkdtempSync(join(tmpdir(), "su-cache-")) }, async () => {
+    assert.equal(await ensurePackages(project), undefined);
+  });
+  assert.equal(readFileSync(fake.calls, "utf8"), before);
 });
 
 test("a fetch that fails says what failed, where the log is and what to do", async () => {
