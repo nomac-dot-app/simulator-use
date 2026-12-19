@@ -334,6 +334,13 @@ test("a screen another process draws in the app is the one in front, with its ow
   assert.doesNotMatch(render(snap), /Pick a contact/);
 });
 
+test("a progress bar is listed whichever of its two roles iOS gave it in this launch", () => {
+  const bar = (role: string): AxNode => ({ role, AXLabel: "Upload", AXValue: "45%", enabled: true, frame: { x: 36, y: 148, width: 318, height: 24 } });
+  const read = (role: string) => render(snapshot([{ role: "AXApplication", AXLabel: "Lab", frame: { x: 0, y: 0, width: 390, height: 844 }, children: [{ role: "AXGroup", frame: { x: 0, y: 0, width: 390, height: 844 }, children: [bar(role)] }] }]));
+  assert.match(read("AXGroup"), /element "Upload" ="45%" @195,160/);
+  assert.equal(read("AXGroup"), read("AXGenericElement"));
+});
+
 test("something loading says so, and its value 1 is not shown as one", () => {
   assert.match(look("ios27-loading"), /^progress "Signing in" loading @201,451$/m);
   const follow = [{ role: "AXApplication", AXLabel: "Demo", enabled: true, frame: { x: 0, y: 0, width: 402, height: 874 }, children: [{ role: "AXButton", AXValue: "1", loading: true, enabled: true, frame: { x: 16, y: 671, width: 370, height: 52 } }] }];

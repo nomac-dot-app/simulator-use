@@ -377,11 +377,14 @@ function appName(app: AxNode, roots: AxNode[], modal?: string): string {
   return name ? `${name} · system screen` : "Home screen";
 }
 
-/** The tree without what the engine found behind another part of it (AxNode.behind): it is not on the glass. */
+/**
+ * The tree without what the engine found behind another part of it (AxNode.behind): it is not on the glass. And a group
+ * with a name and a value is no container: iOS 27 gives the same progress bar the role of a group in some launches of an
+ * app and of an element in the others (December 19, 2026), and as a group it was left out.
+ */
 function inSight(node: AxNode): AxNode {
-  const children = node.children;
-  if (!children?.some((c) => c.behind || c.children?.length)) return node;
-  return { ...node, children: children.filter((c) => !c.behind).map(inSight) };
+  const own = node.role === "AXGroup" && text(node.AXLabel) && text(node.AXValue) ? { ...node, role: "AXGenericElement" } : node;
+  return own.children?.length ? { ...own, children: own.children.filter((c) => !c.behind).map(inSight) } : own;
 }
 
 export function snapshot(tree: AxNode | AxNode[]): Snapshot {
