@@ -116,8 +116,9 @@ test("an app whose .app has a letter outside ASCII in its name is known by its n
   assert.match(escaped, /Home Assistant \\U0394 \\Ud83c\\Udfe0\.app$/);
   writeFileSync(join(dir, "answer"), `{\n    CFBundleDisplayName = "Home Assistant \\U0394";\n    CFBundleExecutable = "Home Assistant \\U0394";\n    CFBundleIdentifier = "io.example.home";\n    Path = "${escaped}";\n}\n`);
   writeFileSync(join(bin, "xcrun"), `#!/bin/sh\ncat "${join(dir, "answer")}"\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "executable"), "Cafe\u0301 Δ\n");
   // plutil's answer for the plist of that very folder, and a failure for any other path.
-  writeFileSync(join(bin, "plutil"), `#!/bin/sh\n[ -d "$(dirname "$4")" ] || exit 1\ncase "$2" in CFBundleDisplayName) echo "Home Assistant Δ";; CFBundleExecutable) printf 'Cafe\\xcc\\x81 \\xce\\x94\\n';; *) exit 1;; esac\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "plutil"), `#!/bin/sh\n[ -d "$(dirname "$4")" ] || exit 1\ncase "$2" in CFBundleDisplayName) echo "Home Assistant Δ";; CFBundleExecutable) cat "${join(dir, "executable")}";; *) exit 1;; esac\n`, { mode: 0o755 });
   process.env.PATH = `${bin}:${path}`;
   try {
     assert.deepEqual(await appInfo("UDID", "io.example.home"), { executable: "Caf\u00e9 Δ", name: "Home Assistant Δ" });
