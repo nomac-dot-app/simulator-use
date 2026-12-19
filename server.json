@@ -8,12 +8,12 @@
     "url": "https://github.com/NoMac-app/simulator-use",
     "source": "github"
   },
-  "version": "0.19.5",
+  "version": "0.19.6",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "simulator-use",
-      "version": "0.19.5",
+      "version": "0.19.6",
       "transport": {
         "type": "stdio"
       },
