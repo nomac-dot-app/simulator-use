@@ -9,7 +9,7 @@ import { ToolError } from "../errors.ts";
 import { setting } from "../settings.ts";
 import { readScreen, settle } from "../look/read.ts";
 import { render } from "../look/snapshot.ts";
-import { grantAll, openInPrompt, setPermissionMode } from "../engine/prompts.ts";
+import { grantAll, openInPrompt, privacyAll, setPermissionMode } from "../engine/prompts.ts";
 import { applyStoreKit, removeStoreKit } from "../engine/storekit.ts";
 import { lastProject } from "../engine/xcode.ts";
 import { launchAndLook, tapPrompt } from "./launch-app.ts";
@@ -198,7 +198,8 @@ export const appControl: Tool = {
       case "grant":
       case "revoke":
         if (!PERMISSIONS.includes(value!)) throw new ToolError(`Unknown permission "${value}".`, `Permissions: ${PERMISSIONS.join(", ")}.`);
-        await simctlAction(["privacy", device.udid, action, value!, bundleId!], `${action} ${value}`);
+        if (value === "all") await privacyAll(device.udid, action, bundleId!);
+        else await simctlAction(["privacy", device.udid, action, value!, bundleId!], `${action} ${value}`);
         // A permission taken away is for testing iOS's prompt: launches stop answering prompts for this app.
         if (action === "revoke") await setPermissionMode(device.udid, bundleId!, "ask");
         return { text: `${action === "grant" ? "Granted" : "Revoked"} ${value} for ${bundleId}. The app may have been stopped: iOS does that when a permission changes.` };

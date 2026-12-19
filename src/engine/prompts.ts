@@ -21,6 +21,11 @@ const OPEN_IN = /^Open in “.+”\?$/;
 const PERMISSION = /would like (to )?(send you notifications|access|full access|use|find and connect)|to use your location|to track your activity|^Allow “.+” to (access|use|find|track|send|connect)/i;
 /** The button that gives the app what it asks, in the order iOS words it. */
 const ALLOWING = ["Allow", "Allow While Using App", "Allow Full Access", "OK"];
+/** iOS 27 asks for contacts in two steps: Continue here, then how many to share. */
+const CONTACTS = /^Allow “.+” to access your contacts\?$/i;
+/** How many prompts one call answers at most. */
+export const PROMPTS_ANSWERED = 8;
+const SHARE_ALL = /^Share All \d+ Contacts?$/i;
 
 const alertOf = (snap: Snapshot) => (snap.modal === "alert" ? snap.elements.find((e) => e.kind === "alert" && e.label) : undefined);
 const button = (snap: Snapshot, label: string) => snap.elements.some((e) => e.kind === "button" && e.label === label);
@@ -39,9 +44,12 @@ export function permissionPrompt(snap: Snapshot, app: string): { title: string; 
   if (snap.app !== `${app} · system alert`) return undefined;
   const alert = alertOf(snap);
   if (!alert || !PERMISSION.test(alert.label!)) return undefined;
-  const allow = ALLOWING.find((label) => button(snap, label));
+  const allow = ALLOWING.find((label) => button(snap, label)) ?? (CONTACTS.test(alert.label!) && button(snap, "Continue") ? "Continue" : undefined);
   return allow ? { title: alert.label!, allow } : undefined;
 }
+
+/** The contacts prompt's second step, after Continue: its button that shares them all, or nothing. */
+export const shareAllContacts = (snap: Snapshot): string | undefined => snap.elements.find((e) => e.kind === "button" && e.label !== undefined && SHARE_ALL.test(e.label))?.label;
 
 const modesFile = async (udid: string) => join(await deviceDir(udid), "permissions.json");
 
@@ -67,14 +75,28 @@ export async function setPermissionMode(udid: string, bundleId: string, mode: Pe
 }
 
 /**
- * Every permission the Simulator can grant the app (simctl privacy grant all: photos, location, contacts, camera,
- * microphone and the rest), recorded so its first launch's other prompts are answered too. Answers why it could
- * not, or nothing.
+ * What `simctl privacy` grants one by one. Its "all" writes one row for every service, which iOS 27.2 does not take for
+ * any of them but location: the app asked for contacts, photos, the calendar and the rest all the same (LIM-411, December
+ * 19, 2026; a fresh Simulator for each set). Each service granted by itself is taken. Speech recognition, tracking and
+ * notifications have no name there: their prompts are answered (permissionPrompt).
+ */
+export const PRIVACY_SERVICES = ["calendar", "camera", "contacts", "location-always", "media-library", "microphone", "motion", "photos", "photos-add", "reminders", "siri"] as const;
+
+/** Grants or revokes every permission of the app: "all" for what it covers, then each service by itself. */
+export async function privacyAll(udid: string, action: "grant" | "revoke", bundleId: string, run: typeof simctlAction = simctlAction): Promise<void> {
+  await run(["privacy", udid, action, "all", bundleId], `${action} its permissions`);
+  // A service this iOS does not know (an older runtime's) is none of the app's: the rest counts.
+  await Promise.all(PRIVACY_SERVICES.map((service) => run(["privacy", udid, action, service, bundleId], `${action} ${service}`).catch(() => undefined)));
+}
+
+/**
+ * Every permission the Simulator can grant the app (photos, location, contacts, camera, microphone and the rest),
+ * recorded so its first launch's other prompts are answered too. Answers why it could not, or nothing.
  */
 export async function grantAll(udid: string, bundleId: string): Promise<string | undefined> {
   await setPermissionMode(udid, bundleId, "grant");
   try {
-    await simctlAction(["privacy", udid, "grant", "all", bundleId], "grant its permissions");
+    await privacyAll(udid, "grant", bundleId);
     return undefined;
   } catch (error) {
     return (error as Error).message;

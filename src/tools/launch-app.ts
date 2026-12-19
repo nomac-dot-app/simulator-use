@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { appInfo, launch, plainKeyboard, startLogStream } from "../engine/apps.ts";
 import { AccessibilityStarting } from "../engine/axe.ts";
 import { hasEngine } from "../engine/native.ts";
-import { alertTitle, permissionMode, permissionPrompt } from "../engine/prompts.ts";
+import { alertTitle, permissionMode, permissionPrompt, PROMPTS_ANSWERED } from "../engine/prompts.ts";
 import type { Device } from "../engine/simctl.ts";
 import { setCurrentApp } from "../engine/state.ts";
 import { ToolError } from "../errors.ts";
@@ -92,8 +92,13 @@ export async function launchAndLook(device: Device, bundleId: string, args: stri
     // simctl grant); app_run with permissions: "ask" leaves them, for testing them.
     const answered: string[] = [];
     if ((await permissionMode(device.udid, bundleId)) === "grant") {
-      for (let prompt = permissionPrompt(snap, name); prompt && answered.length < 3; prompt = permissionPrompt(snap, name)) {
+      for (let prompt = permissionPrompt(snap, name); prompt && answered.length < PROMPTS_ANSWERED; prompt = permissionPrompt(snap, name)) {
         snap = await tapPrompt(device, prompt.allow);
+        // The contacts prompt goes on in a sheet of another process, a moment later.
+        if (prompt.allow === "Continue") {
+          await uiAct.run({ steps: ['wait "Share All" 6', 'tap "Share All"'], device: device.udid }, { waitForJobs: false });
+          snap = (await readScreen(device.udid)).snap;
+        }
         answered.push(`"${prompt.title}" (${prompt.allow})`);
       }
     }

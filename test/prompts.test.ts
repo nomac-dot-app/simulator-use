@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { openInPrompt, permissionPrompt } from "../src/engine/prompts.ts";
+import { openInPrompt, permissionPrompt, PRIVACY_SERVICES, privacyAll, shareAllContacts } from "../src/engine/prompts.ts";
 import type { Element, Snapshot } from "../src/look/snapshot.ts";
 
 const frame = { x: 0, y: 0, width: 10, height: 10 };
@@ -33,4 +33,26 @@ test("a permission prompt over the app is answered with the button that allows; 
   assert.equal(permissionPrompt(notifications, "Demo"), undefined);
   assert.equal(permissionPrompt(snap("Demo · system alert", [el("alert", "Save Password?"), el("button", "Not Now"), el("button", "Save")], "alert"), "Demo"), undefined);
   assert.equal(permissionPrompt(snap("Demo", [el("text", "Would Like to Send You Notifications"), el("button", "Allow")]), "Demo"), undefined, "the app's own screen");
+});
+
+test("iOS 27's contacts prompt is answered in its two steps: Continue, then all of them", () => {
+  const contacts = snap("A11 · system alert", [el("alert", "Allow “A11” to access your contacts?"), el("button", "Don’t Allow"), el("button", "Continue")], "alert");
+  assert.equal(permissionPrompt(contacts, "A11")?.allow, "Continue");
+  assert.equal(shareAllContacts(snap("A11", [el("button", "Select Contacts"), el("button", "Share All 6 Contacts")], "screen")), "Share All 6 Contacts");
+  assert.equal(shareAllContacts(snap("A11", [el("button", "Share All")], "screen")), undefined);
+  // Continue on any other prompt is not a permission given.
+  assert.equal(permissionPrompt(snap("A11 · system alert", [el("alert", "Allow “A11” to access your data?"), el("button", "Continue")], "alert"), "A11"), undefined);
+});
+
+test("every permission is granted by its own name besides all, which iOS 27.2 takes for location alone", async () => {
+  const asked: string[] = [];
+  await privacyAll("UDID", "grant", "app.test", async (args: string[]) => {
+    asked.push(args[3]!);
+    if (args[3] === "motion") throw new Error("an older runtime does not know it");
+    return "";
+  });
+  assert.equal(asked[0], "all");
+  assert.deepEqual(asked.slice(1).sort(), [...PRIVACY_SERVICES].sort());
+  for (const service of ["contacts", "photos", "calendar", "reminders", "camera", "microphone"]) assert.ok(asked.includes(service), service);
+  await assert.rejects(privacyAll("UDID", "revoke", "app.test", async () => { throw new Error("no such app"); }), /no such app/);
 });
