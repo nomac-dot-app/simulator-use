@@ -22,9 +22,10 @@ func all(_ tree: Any) -> [[String: Any]] {
   (tree as? [[String: Any]] ?? []).flatMap { [$0] + all($0["children"] ?? []) }
 }
 func covers(_ tree: Any) -> [Bool] { all(tree).compactMap { $0["covers"] as? Bool } }
-/** A phone whose touches beside a layer reach what is behind it. */
+func size(_ n: [String: Any]) -> CGFloat { frameOf(n).map { $0.width * $0.height } ?? 0 }
+/** A phone whose touches beside a layer reach what is behind it: the smallest named element there. */
 func through(_ tree: [[String: Any]]) -> (CGPoint) async -> [String: Any]? {
-  { point in all(tree).last { n in !((n["AXLabel"] as? String) ?? "").isEmpty && (n["AXUniqueId"] as? String) != "PopoverDismissRegion" && frameOf(n)?.contains(point) == true } }
+  { point in all(tree).filter { n in !((n["AXLabel"] as? String) ?? "").isEmpty && (n["AXUniqueId"] as? String) != "PopoverDismissRegion" && frameOf(n)?.contains(point) == true }.min { size($0) < size($1) } }
 }
 let region: [String: Any] = ["role": "AXGroup", "AXLabel": "dismiss popup", "AXUniqueId": "PopoverDismissRegion", "pid": 100, "frame": ["x": -402.0, "y": -874.0, "width": 1206.0, "height": 2622.0]]
 
@@ -35,6 +36,9 @@ func run() async {
     check(covers(await withLayers(fixture(name), display: display) { _ in region }) == [true], "\(name): a touch beside it closes it, so it covers")
   }
   check(covers(await withLayers(fixture("ios27-locked-sheet"), display: display) { _ in nil }) == [true], "a sheet that must be answered: a touch beside it reaches nothing, so it covers")
+  // The app itself, or a container as large as the screen, is no element behind the sheet that can be used.
+  let locked = fixture("ios27-locked-sheet"), itself = locked[0].filter { $0.key != "children" }
+  check(covers(await withLayers(locked, display: display) { _ in itself }) == [true], "an answer for the whole screen is not the element asked for")
   let beside = fixture("ios27-sheet-beside")
   check(covers(await withLayers(beside, display: display, hit: through(beside))) == [false], "a sheet that leaves the screen behind it usable does not cover")
   // The Home screen: a view three times the screen's size that is no dimming view, and icons with nameless parts.
@@ -71,6 +75,15 @@ func run() async {
   let (marked, places) = withLoading([["role": "AXApplication", "children": [spinner, follow, bar, toggle, kit]]], display: display)
   check(all(marked).map { $0["loading"] as? Bool ?? false } == [false, true, true, false, false, true], "the spinner, the button showing one and UIKit's indicator load; a bar with its percentage and a switch that is on do not")
   check(places.count == 2, "what is below the screen is in no one's sight")
+  let upload: [String: Any] = ["role": "AXProgressIndicator", "AXLabel": "Upload", "AXValue": "45%"]
+  check(!isLoading(upload) && isLoading(["role": "AXProgressIndicator", "AXValue": "1"]), "UIKit's bar says how far it is too; its indicator spins")
+
+  // iOS's own processes: those that show a screen in an app, and those that start by themselves and show none.
+  let shows = [("ContactsViewService", "com.apple.people-picker"), ("PhotosPicker", "com.apple.mobileslideshow.photo-picker"), ("com.apple.DocumentManager.Service", "com.apple.DocumentManager.Service"), ("EventKitUIRemoteUIExtension", "com.apple.calendar.EventKitUIRemoteUIService"), ("QuickLookUIExtension", "com.apple.quicklook.UIExtensionPoint"), ("SaveToFiles", "com.apple.ui-services")]
+  for (name, point) in shows { check(showsScreen(name: name, point: point), "\(name) shows a screen in the app") }
+  for name in ["SharingUIService", "SafariViewService", "MailCompositionService"] { check(showsScreen(name: name, point: nil), "\(name) is an app that does") }
+  for (name, point) in [("GeneralMapsWidget", "com.apple.widgetkit-extension"), ("AlarmIntentsExtension", "com.apple.appintents-extension"), ("RemindersSpotlightIndexExtension", "com.apple.spotlight.index"), ("NLPLearnerExtension", "com.apple.mlhost.worker")] { check(!showsScreen(name: name, point: point), "\(name) shows none") }
+  check(!showsScreen(name: "InputUI", point: nil), "the keyboard is none")
 
   // Another process's screen goes where the app has its empty view: the last of that size at the point that answered.
   func view(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ children: [[String: Any]] = []) -> [String: Any] { ["role": "AXGroup", "frame": ["x": x, "y": y, "width": w, "height": h], "children": children] }

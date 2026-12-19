@@ -91,6 +91,12 @@ var lastHosted: [Int: (origin: CGPoint, placement: Placement)] = [:]
  */
 let hostedProbes: [(x: Double, y: Double)] = [(0.5, 0.1), (0.5, 0.25), (0.5, 0.4), (0.5, 0.55), (0.5, 0.7), (0.5, 0.85), (0.5, 0.94), (0.15, 0.5), (0.85, 0.5)]
 
+/** A read asks this long at most: a hit is 4 ms on a warm phone, and can take seconds right after a boot. */
+let hostedTime: TimeInterval = 1
+/** Processes whose place was not found, and when: not measured again at once (it takes some 40 hits). */
+private var notPlaced: [Int: Date] = [:]
+let notPlacedRetry: TimeInterval = 2
+
 /** A hit on another process's screen comes in that process's points: onto the screen, as its tree was. */
 func hostedOnScreen(_ hit: [String: Any]) -> [String: Any]? {
   guard let pid = intValue(hit["pid"]), let at = lastHosted[pid] else { return nil }
@@ -111,7 +117,8 @@ func withHostedScreens(_ simulator: FBSimulator, _ tree: Any, keys: Set<FBAXKeys
   // something over an app (that app's card is in its tree) is another process there a screen.
   if ((app["AXLabel"] as? String) ?? "").trimmingCharacters(in: .whitespaces).isEmpty, !hasCard(app) { lastHosted = [:]; return tree }
   var hits: [Int: [(at: CGPoint, hit: [String: Any])]] = [:], order: [Int] = []
-  for probe in hostedProbes {
+  var late: Bool { Date().timeIntervalSince(start) > hostedTime }
+  for probe in hostedProbes where !late {
     let point = CGPoint(x: area.width * probe.x, y: area.height * probe.y)
     guard let hit = await rawHit(simulator, point.x, point.y), let pid = intValue(hit["pid"]), pid > 0, pid != appPid else { continue }
     if hits[pid] == nil { order.append(pid) }
@@ -131,9 +138,10 @@ func withHostedScreens(_ simulator: FBSimulator, _ tree: Any, keys: Set<FBAXKeys
       place = Placement(x: view.frame.minX, y: view.frame.minY, scale: window.scale); path = view.path
     } else if abs(own.width * window.scale - screen.width) <= 1.5, abs(own.height * window.scale - screen.height) <= 1.5 {
       place = Placement(x: screen.minX, y: screen.minY, scale: window.scale)
-    } else if let edges = await measureHosted(inside: seen[0].at, area: area, mine: { x, y in intValue(await rawHit(simulator, x, y)?["pid"]) == pid }), abs(edges.width - own.width * window.scale) <= 4, abs(edges.height - own.height * window.scale) <= 4 {
+    } else if Date().timeIntervalSince(notPlaced[pid] ?? .distantPast) > notPlacedRetry, let edges = await measureHosted(inside: seen[0].at, area: area, mine: { x, y in late ? false : intValue(await rawHit(simulator, x, y)?["pid"]) == pid }), abs(edges.width - own.width * window.scale) <= 4, abs(edges.height - own.height * window.scale) <= 4 {
       place = Placement(x: edges.minX, y: edges.minY, scale: window.scale)
     }
+    if place != nil { notPlaced[pid] = nil } else if Date().timeIntervalSince(notPlaced[pid] ?? .distantPast) > notPlacedRetry { notPlaced[pid] = Date() }
     guard let place else { said["state"] = "not placed"; said["size"] = rectArray(own); hostedSinceInput.insert(pid_t(pid)); continue }
     places[pid] = (own.origin, place)
     var shown = moved(root, own.origin, place)

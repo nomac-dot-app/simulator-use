@@ -10,13 +10,13 @@ import type { Element, Snapshot } from "../src/look/snapshot.ts";
 import { act, sweepOn, typedInto } from "../src/tools/ui-act.ts";
 import { restoreEnv } from "./env.ts";
 
-async function play(scene: string, steps: string[]): Promise<{ text: string; isError?: boolean; log: string[]; ms: number }> {
+async function play(scene: string, steps: string[], age = 0): Promise<{ text: string; isError?: boolean; log: string[]; ms: number }> {
   const dir = mkdtempSync(join(tmpdir(), "ui-act-test-"));
   const log = join(dir, "log"), saved = { ...process.env }, udid = `SCENE-${scene}-${Math.random().toString(36).slice(2)}`;
   Object.assign(process.env, { SIMULATOR_USE_ENGINE: new URL("fixtures/fake-engine-scene.mjs", import.meta.url).pathname, FAKE_SCENE: scene, FAKE_LOG: log, SIMULATOR_USE_STATE_DIR: dir, SIMULATOR_USE_KEYBOARD: "ios" });
   try {
     const started = Date.now();
-    const result = await act(udid, "iPhone 17 Pro (iOS 27.2)", steps, started);
+    const result = await act(udid, "iPhone 17 Pro (iOS 27.2)", steps, started - age);
     return { text: String(result.text), ...(result.isError ? { isError: true } : {}), log: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [], ms: Date.now() - started };
   } finally {
     closeEngines(udid);
@@ -52,6 +52,21 @@ test("a step whose target comes after a load longer than the settle waits for it
   const { text, isError, log } = await play("load", ['tap "Sign in"', 'tap "Edit name"']);
   assert.equal(isError, undefined, text);
   assert.deepEqual(log, ["Edit name: taken"]);
+});
+
+test("a row of a half sheet below its edge is scrolled to inside the sheet", async () => {
+  const { text, isError, log } = await play("sheet", ['tap "Open"', 'tap "Row 9"']);
+  assert.equal(isError, undefined, text);
+  assert.equal(log.at(-1), "Row 9: taken");
+  assert.ok(log.slice(0, -1).every((l) => l === "scrolled in the sheet") && log.length >= 2, log.join("\n"));
+});
+
+test("a target is not waited for past the call's time while something loads", async () => {
+  // A call 36 s old, and a spinner that never ends: the target was waited for 10 s more, after the 4 s the tap took.
+  const { text, isError, ms } = await play("busy", ['tap "Sign in"', 'tap "Never there"'], 36_000);
+  assert.equal(isError, true);
+  assert.match(text, /Step 2 \(tap "Never there"\) failed/);
+  assert.ok(ms < 9_500, `ended after ${ms} ms`);
 });
 
 const snap = (elements: Element[] = []): Snapshot => ({ app: "Demo", elements, tabs: [], keyboard: false, hidden: { above: 0, below: 0, left: 0, right: 0 }, unreadable: [], screen: { x: 0, y: 0, width: 402, height: 874 } });

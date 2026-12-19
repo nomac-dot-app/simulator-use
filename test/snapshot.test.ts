@@ -314,6 +314,18 @@ test("a sheet that leaves the screen behind it usable is listed with it, without
   for (const under of ["Locked sheet", "Sheet beside"]) assert.ok(!labels.includes(under), under);
 });
 
+test("a sheet that leaves the screen usable is listed over a full-screen cover too, and the screen under the cover is not", () => {
+  const at = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
+  const part = (children: AxNode[], frame = at(0, 0, 402, 874)): AxNode => ({ role: "AXGroup", frame, children });
+  const button = (label: string, y: number): AxNode => ({ role: "AXButton", AXLabel: label, enabled: true, frame: at(16, y, 370, 40) });
+  const s = snapshot([{ role: "AXApplication", AXLabel: "Demo", frame: at(0, 0, 402, 874), children: [
+    part([button("Row 1", 200), button("Row 2", 760)]),
+    part([button("In the cover", 300), button("Under the sheet", 700)]),
+    part([{ role: "AXGroup", frame: at(-402, -874, 1206, 2622), covers: false }, part([button("In the sheet", 620)], at(0, 560, 402, 314))]),
+  ] }]);
+  assert.deepEqual(s.elements.map((e) => e.label), ["In the cover", "In the sheet"]);
+});
+
 test("a screen another process draws in the app is the one in front, with its own elements at their place on the screen", () => {
   const snap = snapshot(fixture("ios27-share-sheet"));
   assert.equal(snap.app, "A11");

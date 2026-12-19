@@ -66,7 +66,7 @@ test("what is silent for long is left alone before the build began (packages bei
   assert.deepEqual([tests.result.ok, tests.runs], [true, 1]);
 });
 
-test("a build's work is the processor time of Xcode's own processes, and unknown while a script runs", () => {
+test("a build's work is the processor time of Xcode's service and compilers, and unknown while anything else runs", () => {
   const ps = `    1     0  10:00.00 /sbin/launchd
   100     1   0:00.01 /usr/sbin/taskpolicy
   101   100   0:07.50 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild
@@ -75,6 +75,7 @@ test("a build's work is the processor time of Xcode's own processes, and unknown
   assert.equal(buildWork(ps, 100)!.toFixed(2), "77.76");
   assert.equal(buildWork(`${ps}\n  103   102   0:10.10 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend`, 100)!.toFixed(2), "87.86");
   assert.equal(buildWork(`${ps}\n  103   102   0:00.10 /bin/sh\n  105   103   0:00.10 /usr/bin/curl`, 100), undefined, "a script may wait for a server");
+  assert.equal(buildWork(`${ps}\n  103   102   0:00.10 /Applications/Xcode.app/Contents/Developer/usr/bin/actool`, 100), undefined, "its daemon does the work, and is no child of the build");
   assert.equal(buildWork(`${ps}\n  104   102   0:00.00 <defunct>`, 100)!.toFixed(2), "77.76", "a compiler that ended is no work");
   assert.equal(buildWork(ps, 999), undefined);
   assert.equal(buildWork("  7 1 1-02:00:10 xcodebuild", 7), 93_610);

@@ -622,10 +622,11 @@ const HUNG_RESTARTS = 4;
 const BUILD_BEGAN = /^Build description signature: /;
 const TESTS_BEGAN = /^(?:Testing started|Test Suite '|Test run started|◇ )/;
 /**
- * Xcode's own processes of a build (its service, its compilers and tools): at work when they use the processor. Any other
- * is a project's script or what it runs, which may wait for a server or sleep: with one there the build is at work.
+ * Xcode's service and its compilers: at work when they use the processor. Any other process is at work by being there: a
+ * project's script may wait for a server, and some of Xcode's tools (actool, ibtool) only wait for a daemon of their own
+ * that does the work and is no child of the build.
  */
-const BUILD_PROCESSES = /(?:^|\/)(?:xcodebuild|taskpolicy|SWBBuildService|XCBBuildService)$|\.app\/Contents\/(?:Developer|SharedFrameworks)\//;
+const BUILD_PROCESSES = /(?:^|\/)(?:xcodebuild|taskpolicy|SWBBuildService|XCBBuildService|swift|swiftc|swift-driver|swift-frontend|swift-plugin-server|clang|clang\+\+|ld)$/;
 
 const alive = (pid: number): boolean => {
   try {
@@ -644,7 +645,7 @@ const psSeconds = (time: string): number => {
 
 /**
  * The processor time a process and all it started have used, in seconds, from the lines of `ps -axo pid=,ppid=,time=,comm=`;
- * undefined when it runs anything that is not Xcode's, or is gone.
+ * undefined when it runs anything but Xcode's service and compilers, or is gone.
  */
 export function buildWork(ps: string, root: number): number | undefined {
   const all = ps.split("\n").map((line) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line)).filter((m) => m !== null)
@@ -796,14 +797,15 @@ async function buildRun(project: Project, scheme: string, udid: string, options:
     cancelled = true;
     end("SIGTERM");
   });
-  // Looked at only while the build is silent: hung when its processes used no processor since the silence was first seen.
+  // Looked at only while the build is silent: hung when its processes used no processor since the silence was first seen. A sum
+  // that fell is work too: a compiler ended, and took its time with it.
   const after = Number(setting("BUILD_HUNG_MS")) || (options.action === "test" ? TESTS_HUNG_AFTER_MS : HUNG_AFTER_MS);
   let heard = Date.now(), idle: { since: number; work: number } | undefined, hung = false, building = false;
   const watch = setInterval(() => {
     if (!building || hung || cancelled || Date.now() - heard < after / 4) return;
     void run("ps", ["-axo", "pid=,ppid=,time=,comm="], { timeoutMs: 10_000 }).then(({ stdout }) => {
       const work = buildWork(stdout, child.pid!);
-      if (work === undefined || !idle || idle.since < heard || work - idle.work > 0.5) { idle = work === undefined ? undefined : { since: Date.now(), work }; return; }
+      if (work === undefined || !idle || idle.since < heard || Math.abs(work - idle.work) > 0.5) { idle = work === undefined ? undefined : { since: Date.now(), work }; return; }
       if (Date.now() - idle.since < after || hung || cancelled) return;
       hung = true;
       end("SIGTERM");

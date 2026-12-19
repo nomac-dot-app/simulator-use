@@ -58,7 +58,9 @@ func withLayers(_ tree: Any, display: CGSize, hit: (CGPoint) async -> [String: A
     for one in behind {
       let point = CGPoint(x: one.frame.midX, y: one.frame.midY)
       guard let answer = await hit(point) else { continue }
-      if !isDimming(answer, screen: screen), intValue(answer["pid"]) == intValue(one.node["pid"]) { covers = false; break }
+      // What answers for the whole screen (the app, the sheet's own container) is not the element asked for.
+      let whole = frameOf(answer).map { $0.width * $0.height >= screen.width * screen.height * 0.9 } ?? true
+      if !isDimming(answer, screen: screen), !whole || sameElement(one.node, answer), intValue(answer["pid"]) == intValue(one.node["pid"]) { covers = false; break }
     }
     roots[layer.path[0]] = setting(roots[layer.path[0]], layer.path.dropFirst(), "covers", covers)
     if covers { break }
@@ -135,9 +137,10 @@ let loadingRoles: Set<String> = ["AXProgressIndicator", "AXBusyIndicator"]
  * that says how far it is has a percentage there.
  */
 func isLoading(_ node: [String: Any]) -> Bool {
-  if loadingRoles.contains(node["role"] as? String ?? "") { return true }
+  let value = node["AXValue"].map { "\($0)" } ?? ""
+  if loadingRoles.contains(node["role"] as? String ?? "") { return value.isEmpty || value == "1" }
   guard let traits = node["traits"] as? [String], traits.contains("UpdatesFrequently") else { return false }
-  return "\(node["AXValue"] ?? "")" == "1"
+  return value == "1"
 }
 /** The tree with "loading" on every element that is, and the places of those on the display. */
 func withLoading(_ tree: Any, display: CGSize) -> (tree: Any, places: [CGRect]) {
@@ -153,6 +156,19 @@ func withLoading(_ tree: Any, display: CGSize) -> (tree: Any, places: [CGRect]) 
     return node
   }
   return (walk(tree), places)
+}
+
+// MARK: One of iOS's own screens
+
+/**
+ * Whether one of iOS's own processes shows a screen in an app, by its name and, for an extension, its extension point: a
+ * picker, a view service, the share sheet, a preview. Most of its extensions show none there (widgets, intents, what
+ * feeds Spotlight or a machine's learning), and they start by themselves at any time.
+ */
+func showsScreen(name: String, point: String?) -> Bool {
+  let kinds = ["picker", "viewservice", "uiservice", "uiextension", "remoteui", "remoteview", "documentmanager.service", "share-services", "sharingui", "quicklook.preview", "contact-view", "product-page", "compose-review", "compositionservice", "photo-editing", "translation-ui", "ui-services"]
+  let said = [name, point ?? ""].map { $0.lowercased() }
+  return kinds.contains { kind in said.contains { $0.contains(kind) } }
 }
 
 // MARK: Another process's screen in the app's tree

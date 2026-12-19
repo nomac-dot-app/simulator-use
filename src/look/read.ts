@@ -243,6 +243,11 @@ export async function readWhenStill(udid: string): Promise<Snapshot> {
   return (await readScreen(udid, false)).snap;
 }
 
+/** Waits until the screen's pixels hold still, with no read: not at all when nothing on it moves. */
+export async function still(udid: string, timeoutMs: number): Promise<void> {
+  await engineCall(udid, { op: "settle", first_change_ms: 60, quiet_ms: QUIET_MS, timeout_ms: timeoutMs }, timeoutMs + 5_000);
+}
+
 /** The wait without the engine's settle_read: its settle request, else reads until two in a row look the same. */
 async function settleAfter(udid: string, fromApp: string | undefined, started: number, firstChangeMs: number): Promise<{ snap: Snapshot; settled: boolean }> {
   const answer = await engineCall(udid, { op: "settle", first_change_ms: firstChangeMs, quiet_ms: QUIET_MS, timeout_ms: SETTLE_TIMEOUT_MS }, firstChangeMs + SETTLE_TIMEOUT_MS + 5_000);

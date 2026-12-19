@@ -12,7 +12,7 @@ import { withLock } from "../engine/lock.ts";
 import { hasEngine } from "../engine/native.ts";
 import { listDevices, pickDevice } from "../engine/simctl.ts";
 import { currentApp, heldDevice } from "../engine/state.ts";
-import { type Input, readScreen, readWhenStill, settle, type Settled, type SettleOptions } from "../look/read.ts";
+import { type Input, readScreen, readWhenStill, settle, type Settled, type SettleOptions, still } from "../look/read.ts";
 import { type AxNode, line, quote, render, type Element, type Snapshot } from "../look/snapshot.ts";
 import type { Tool, ToolResult } from "./types.ts";
 import { setting } from "../settings.ts";
@@ -69,6 +69,13 @@ const TRANSITION_MS = 600;
 const SHARE_ALL_MS = 6_000;
 /** When the last transition on each Simulator will have ended: the next touch waits for it. */
 const transitionEnds = new Map<string, number>();
+/**
+ * The Simulators whose last transition still had a part as wide as the screen moving when the screen was read: the next
+ * touch waits for that to rest too, this long at most. Two layers that go together (a sheet and the cover under it, closed
+ * by one tap) go one after the other, and a tap 0.6 s after the first change was lost (iOS 27.2, December 19, 2026).
+ */
+const transitionTails = new Set<string>();
+const TAIL_MS = 800;
 /** A change this large a share of the screen is a transition (smallChangeShare in native/engine/Settle.swift). */
 const TRANSITION_SHARE = 0.1;
 
@@ -244,6 +251,14 @@ const sweep = (snap: Snapshot, direction: Direction, slow: boolean) => {
   return [slow ? "drag" : "swipe", "--start-x", `${x1}`, "--start-y", `${y1}`, "--end-x", `${x2}`, "--end-y", `${y2}`, ...(slow ? SCROLL_DRAG : SWIPE)];
 };
 
+/** A half sheet or a popover without its header, where a drag moves the sheet, and its foot: where its list is dragged. */
+const inner = (f: Frame): Frame => ({ ...f, y: f.y + f.height * 0.2, height: f.height * 0.65 });
+/**
+ * The drag that scrolls the screen, or the list of the half sheet or popover in front. Down in one whose list is at its
+ * top, or not known to be a list, would close it: there it goes over the screen, as before.
+ */
+const scrollBy = (snap: Snapshot, direction: Direction) =>
+  snap.front && (direction !== "down" || (snap.scroll && !snap.scroll.endsWith("at top"))) ? sweepIn(inner(snap.front), direction, true) : sweep(snap, direction, true);
 /** A swipe or drag inside one element's box: across a list row to delete it, along a carousel to page it. */
 const sweepIn = (f: Frame, direction: Direction, slow: boolean) => {
   const cy = f.y + f.height / 2;
@@ -341,9 +356,12 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
   let awaited: Target | undefined;
   /** The last wait's answer: what it said is loading or starting. */
   let last: Settled | undefined;
+  /** A long wait ends with the call's time. */
+  const capped = (at: number) => Math.min(at, started + BUDGET_MS - 2_000);
   const transitionOver = async () => {
     const left = (transitionEnds.get(udid) ?? 0) - Date.now();
     if (left > 0) await sleep(Math.min(left, TRANSITION_MS));
+    if (transitionTails.delete(udid)) await still(udid, TAIL_MS);
   };
   /** Sends steps with nothing to wait for after them (typing, a tap that focuses a field). */
   const sent = async (steps: string[]) => {
@@ -355,11 +373,15 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
     const was = snap;
     if (input) await transitionOver();
     let s = await settle(udid, snap.app, input, { ...(awaited && !isResolved(resolve(was, awaited)) ? { loadingToo: true } : {}), ...options });
+    if (input) transitionTails.delete(udid);
     if (input && s.changed && s.began !== undefined) {
       // A finger drawn over the screen moves much of it by itself (a row's actions, a scroll): that is no transition.
       const own = "gesture" in input && !was.modal && !s.snap.modal;
       const ends = s.began + TRANSITION_MS, large = !own && (s.share ?? 0) >= TRANSITION_SHARE;
-      if (large || s.snap.modal !== was.modal || s.snap.app !== was.app || s.snap.title !== was.title) transitionEnds.set(udid, ends);
+      if (large || s.snap.modal !== was.modal || s.snap.app !== was.app || s.snap.title !== was.title) {
+        transitionEnds.set(udid, ends);
+        if (s.animating?.some((part) => part.width >= s.snap.screen.width * 0.9)) transitionTails.add(udid);
+      }
       // Much of the screen moved, or something is in front, and it reads as it did: what went may be in the tree until its
       // transition has ended, so it is read again then.
       const same = render(s.snap) === render(was);
@@ -384,7 +406,8 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
     // The usual reason a target is missing: an alert or sheet came up in front of it.
     if (snap.modal && !r.ambiguous) {
       const answers = snap.elements.filter((e) => e.kind === "button" || e.kind === "back").map((e) => quote(e.label ?? e.id ?? "")).slice(0, 4);
-      throw new StepFailure(`${r.error.replace(/\.$/, "")}: ${snap.modal === "alert" ? "an alert" : "a sheet or menu"} is in front of the screen.`, answers.length ? `Answer it first: tap ${answers.join(" or ")}.` : "Close it first; ui_look shows it.");
+      const further = snap.modal === "screen" && snap.scroll ? "Scroll in it if it has more above or below, else answer" : "Answer";
+      throw new StepFailure(`${r.error.replace(/\.$/, "")}: ${snap.modal === "alert" ? "an alert" : "a sheet or menu"} is in front of the screen.`, answers.length ? `${further} it first: tap ${answers.join(" or ")}.` : "Close it first; ui_look shows it.");
     }
     throw new StepFailure(r.error, r.next);
   };
@@ -424,7 +447,8 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
     if (stale && isResolved(r) && r.element && !pinned(await elementAt(udid, r.x, r.y), r.element)) r = resolve(await fresh(), target);
     // An alert or sheet in front, read just now: what is behind it is not coming while it is there. A sheet that a step
     // of this call touched may still bring it (the next sheet, or its own content once loaded).
-    if (!isResolved(r) && !r.ambiguous && snap.modal && !stale && !(acted && snap.modal === "screen")) fail(r);
+    // What is in the sheet itself, past its edge, is scrolled to.
+    if (!isResolved(r) && !r.ambiguous && !r.scroll && snap.modal && !stale && !(acted && snap.modal === "screen")) fail(r);
     const began = Date.now();
     let deadline = began + FIND_WAIT_MS;
     const watched = await hasEngine(udid);
@@ -434,10 +458,10 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
     let reached = 0;
     while (!isResolved(r) && !r.ambiguous && Date.now() < deadline) {
       // Just off screen (a row under a bar, the next rows of a list): scrolled to, a few times at most.
-      if (r.scroll && reached < REACH_SCROLLS && !snap.modal) {
+      if (r.scroll && reached < REACH_SCROLLS && snap.modal !== "alert") {
         reached++;
         const way = r.scroll;
-        await settled(current, { gesture: sweep(snap, OPPOSITE[way], true) });
+        await settled(current, { gesture: scrollBy(snap, OPPOSITE[way]) });
         acted = true;
         const next = resolve(snap, target);
         if (isResolved(next) && !notes.some((n) => n.startsWith(`step ${current}: scrolled`))) notes.push(`step ${current}: scrolled ${way} to reach ${describeTarget(target)}`);
@@ -453,11 +477,11 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
         stale = false;
         r = resolve(snap, target);
         // What it waits for may be what is loading, or a screen that has not started to show: waited for longer.
-        if (s.loading) deadline = Math.max(deadline, began + LOADING_MS);
-        if (s.starting) deadline = Math.max(deadline, began + STARTING_MS);
+        if (s.loading) deadline = Math.max(deadline, capped(began + LOADING_MS));
+        if (s.starting) deadline = Math.max(deadline, capped(began + STARTING_MS));
         // What animates after a step with no word in it is a page's placeholder as its content loads, or a picture.
         const wordless = acted && s.animating?.some((part) => !snap.elements.some((e) => e.kind !== "image" && (e.label || e.value) && meet(e.frame, part)));
-        if (wordless) deadline = Math.max(deadline, began + PLACEHOLDER_MS);
+        if (wordless) deadline = Math.max(deadline, capped(began + PLACEHOLDER_MS));
         if (s.loading || s.starting || wordless) { calmSince = Date.now(); continue; }
         if (s.changed === false) break;
         // A control easing out is not the screen changing: the still time runs on through it.
@@ -551,7 +575,7 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
         // Within the window: a screen that never holds still is read as it is at its end, not 4 s later.
         // One of iOS's own screens may have to start first: waited for while it does.
         const tapped = Date.now();
-        const until = () => tapped + (render(snap) === was && last?.starting ? STARTING_MS : LATE_CHANGE_MS);
+        const until = () => (render(snap) === was && last?.starting ? Math.max(tapped + LATE_CHANGE_MS, capped(tapped + STARTING_MS)) : tapped + LATE_CHANGE_MS);
         while ((render(snap) === was || last?.starting) && Date.now() < until()) {
           const left = Math.max(1, Math.min(LATE_CHANGE_MS, until() - Date.now()));
           await settled(n, undefined, { firstChangeMs: left, baseline: "kept", timeoutMs: Math.max(1_000, left) });
@@ -652,7 +676,7 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
               throw new StepFailure(`${describeTarget(target)} did not show after ${scrolls} scroll${scrolls === 1 ? "" : "s"} ${step.direction}.`, `The screen is below. Call it again to go on from here, or look for it another way (a search field, another tab).`);
             }
             const was = render(snap);
-            await settled(n, { gesture: sweep(snap, OPPOSITE[step.direction], true) });
+            await settled(n, { gesture: scrollBy(snap, OPPOSITE[step.direction]) });
             scrolls++;
             if (render(snap) === was) {
               // A list that loads more as its end shows gets a moment to do so, once.
@@ -670,7 +694,7 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
           const r = await locate(step.target);
           await settled(n, { gesture: sweepOn(r, snap, direction, slow) });
         } else {
-          await settled(n, { gesture: sweep(snap, direction, slow) });
+          await settled(n, { gesture: slow ? scrollBy(snap, direction) : sweep(snap, direction, false) });
         }
         if (render(snap) === was) notes.push(`step ${n} (${step.op} ${step.direction}): nothing moved${slow && !step.target ? ", so this is the end" : ""}`);
         return;
@@ -792,7 +816,7 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
       let said = prompt.allow;
       if (said === "Continue") {
         // The contacts prompt goes on in a sheet of another process, a moment later.
-        const deadline = Date.now() + SHARE_ALL_MS;
+        const deadline = capped(Date.now() + SHARE_ALL_MS);
         while (!shareAllContacts(snap) && Date.now() < deadline) await settled(n, undefined, { firstChangeMs: 1_000 });
         const all = shareAllContacts(snap), at = snap.elements.find((e) => e.label === all);
         if (all && at) {

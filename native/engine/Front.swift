@@ -32,10 +32,19 @@ func noteInput() {
 func cameWithInput(_ place: CGRect) -> Bool {
   Date().timeIntervalSince(lastInputAt) < startedByInput && !loadingAtInput.contains { $0.insetBy(dx: -4, dy: -4).intersects(place) }
 }
+/** What kind of extension an executable is, from its bundle's Info.plist (nil: an app); read once each. */
+private var extensionPoints: [String: String] = [:]
+private func extensionPoint(_ path: String) -> String? {
+  if let known = extensionPoints[path] { return known.isEmpty ? nil : known }
+  let info = NSDictionary(contentsOfFile: ((path as NSString).deletingLastPathComponent as NSString).appendingPathComponent("Info.plist"))
+  let point = (info?["NSExtension"] as? [String: Any])?["NSExtensionPointIdentifier"] as? String ?? (info?["EXAppExtensionAttributes"] as? [String: Any])?["EXExtensionPointIdentifier"] as? String ?? ""
+  extensionPoints[path] = point
+  return point.isEmpty ? nil : point
+}
 /**
  * iOS's own screens that the last input started and that have shown nothing yet, by their process's name: a picker or a
  * share sheet is another process, and the first time it takes 1 to 5 s from its start to its first picture with nothing
- * moving meanwhile. Only iOS's app extensions and the apps that are services count, and none after it ended.
+ * moving meanwhile. Only those that show one in an app count (showsScreen), and none after it ended.
  */
 func startingScreens() -> [String] {
   guard Date().timeIntervalSince(lastInputAt) < startedByInput else { return [] }
@@ -43,6 +52,7 @@ func startingScreens() -> [String] {
     let path = processPath(Int(pid))
     guard let inside = path.range(of: "/RuntimeRoot/") else { return nil }
     let own = path[inside.upperBound...], name = processName(Int(pid))
-    return isHost(name) && (own.contains(".appex/") || own.hasPrefix("Applications/")) && !own.contains("/WidgetKit") ? name : nil
+    guard isHost(name), own.contains(".appex/") || own.hasPrefix("Applications/") else { return nil }
+    return showsScreen(name: name, point: extensionPoint(path)) ? name : nil
   }.sorted()
 }

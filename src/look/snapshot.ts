@@ -78,6 +78,8 @@ export type Snapshot = {
    * tapped, and still there for a step that waits for it.
    */
   behind?: Element[];
+  /** Where that sheet or popover lies, when it is smaller than the screen. */
+  front?: Frame;
   /** The app's area: the whole screen, or its window. */
   screen: Frame;
   /** An app in a window (an iPhone app on an iPad): how much it is scaled, or "unknown" when its place was not found. */
@@ -272,11 +274,14 @@ function sheetsBeside(nodes: AxNode[]): { box: Frame; holds: Set<AxNode> }[] {
   return out;
 }
 
+/** A layer's parts on the screen: a sheet's has its card's frame; one as large as the screen lies over only what it shows. */
+const layerBoxes = (layer: AxNode[], screen: Frame): Frame[] =>
+  layer.filter(readable).map((part) => (part.frame && area(part.frame) < area(screen) * 0.9 ? part.frame : contentBox(part))).filter((f) => f !== undefined);
+
 /** What is named on the screen a presented layer lies over, where the layer leaves it in sight. */
 function besideLayer(roots: AxNode[], layer: AxNode[], screen: Frame): Element[] {
   const own = new Set(walkAll(layer));
-  // A sheet's part has its card's frame; one as large as the screen lies over only what it shows.
-  const boxes = layer.filter(readable).map((part) => (part.frame && area(part.frame) < area(screen) * 0.9 ? part.frame : contentBox(part))).filter((f) => f !== undefined);
+  const boxes = layerBoxes(layer, screen);
   return [...walkAll(roots)].flatMap((n) => {
     if (own.has(n) || !readableOwn(n) || !n.frame || !area(n.frame)) return [];
     const at = center(n.frame);
@@ -308,7 +313,8 @@ function coveringPart(roots: AxNode[], screen: Frame): { nodes: AxNode[]; modal?
           .slice(0, i)
           .some((p) => (area(box(p) ?? { x: 0, y: 0, width: 0, height: 0 }) >= area(screen) * 0.3) && [...walkAll([p])].some((n) => readableOwn(n) && n.subrole !== "AXTabButton" && !isTabBar(n))
             && covers(part, p));
-        if (large && actionable && behind && ![...walkAll([part])].some(isTabBar)) return { nodes: [part], modal: "screen" };
+        // A sheet over it that leaves it usable was passed on the way here: it is in front too.
+        if (large && actionable && behind && ![...walkAll([part])].some(isTabBar)) return { nodes: [part, ...parts.slice(i + 1).filter((p) => [...walkAll([p])].some((n) => n.covers === false))], modal: "screen" };
       }
       return { nodes: roots };
     }
@@ -398,7 +404,11 @@ export function snapshot(tree: AxNode | AxNode[]): Snapshot {
     ...(app.display ? { display: app.display } : {}),
   };
   const nodes = front.nodes;
-  if (front.layer) result.behind = besideLayer(roots, nodes, screen);
+  if (front.layer) {
+    result.behind = besideLayer(roots, nodes, screen);
+    const card = layerBoxes(nodes, screen).reduce<Frame | undefined>((a, b) => (!a || area(b) > area(a) ? b : a), undefined);
+    if (card && area(card) < area(screen) * 0.9) result.front = card;
+  }
 
   // Content scrolls under the navigation bar and the tab bar: a tap there hits the bar, not the content.
   // With navigation inside navigation (UIKit in SwiftUI), the innermost bar is the lowest.
