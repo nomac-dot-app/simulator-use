@@ -26,6 +26,20 @@ test("a crash report macOS has moved into Retired is read too, and one in both f
   assert.ok(crashes.some((c) => c.summary.some((l) => l.includes("only in Retired"))));
 });
 
+// macOS writes é as e and an accent in one of the report's name and images, as one letter in the other.
+test("a crash report of an app with an accented name is found, and its own frame is known as its own", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "su-accent-")), apart = "Cafe\u0301", one = "Caf\u00e9";
+  const frames = Array.from({ length: 10 }, (_, i) => ({ imageIndex: i === 1 ? 0 : 1, symbol: i === 1 ? "theAppsOwn" : `framework${i}` }));
+  const text = report("x").replace(/"frames":\[.*?\]/, `"frames":${JSON.stringify(frames)}`).replace('"usedImages":[{"name":"Demo"}]', `"usedImages":[{"name":"${apart}"},{"name":"UIKitCore"}]`);
+  writeFileSync(join(dir, `${apart}-2026-12-19-131404.ips`), text);
+  for (const name of [one, apart]) {
+    const [crash] = await crashReports(name, 0, { bundleId: "dev.simtap.demo", udid: here, dir });
+    assert.ok(crash, "found");
+    // Cut two frames past the app's own, as for any app: with no frame known as its own it would list eight.
+    assert.equal(crash.summary.filter((l) => l.startsWith("  ")).length, 4);
+  }
+});
+
 /** A hosted server on a pipe, with the host's side: what the server writes, line by line, and a way to answer. */
 function hostedServer(capabilities: Record<string, unknown>) {
   const input = new PassThrough();

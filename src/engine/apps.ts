@@ -29,7 +29,9 @@ export async function appInfo(udid: string, bundleId: string): Promise<{ executa
     const fromPlist = async (key: string) =>
       path ? (await run("plutil", ["-extract", key, "raw", join(path, "Info.plist")], { timeoutMs: 10_000 }).catch(() => undefined))?.stdout.trim() || undefined : undefined;
     const name = (await fromPlist("CFBundleDisplayName")) ?? (await fromPlist("CFBundleName")) ?? plistValue(stdout, "CFBundleDisplayName") ?? plistValue(stdout, "CFBundleName");
-    return { executable: (await fromPlist("CFBundleExecutable")) ?? plistValue(stdout, "CFBundleExecutable"), name };
+    // Composed (é one letter, not e and an accent): the build writes the plist's decomposed, and the system log matches a
+    // process by the composed name alone (measured on iOS 27.2).
+    return { executable: ((await fromPlist("CFBundleExecutable")) ?? plistValue(stdout, "CFBundleExecutable"))?.normalize("NFC"), name };
   } catch {
     return undefined;
   }
@@ -230,7 +232,8 @@ export function webOpenEnv(env: Record<string, string>): Record<string, string> 
  * the same Mac has the same UDID on a NoMac host, and may run an app of the same name).
  */
 export async function appPids(udid: string, executable: string): Promise<number[]> {
-  const name = executable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // An accented letter is one letter or two in the process's path, as the build wrote the file: either is the app.
+  const name = `(${[...new Set([executable.normalize("NFC"), executable.normalize("NFD")])].map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`;
   try {
     const { stdout } = await run("pgrep", ["-u", String(process.getuid?.() ?? 0), "-f", `/Devices/${udid}/.*/${name}\\.app/${name}( |$)`], { timeoutMs: 3_000 });
     return stdout.split("\n").map(Number).filter((n) => Number.isInteger(n) && n > 0);

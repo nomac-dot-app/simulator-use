@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { parseArgs } from "../src/cli.ts";
-import { appInfo, freshFile, install, pasteHelper, plistValue, sendPush, setPasteboard } from "../src/engine/apps.ts";
+import { appInfo, appPids, freshFile, install, pasteHelper, plistValue, sendPush, setPasteboard } from "../src/engine/apps.ts";
 import { cleanConsole, crashReports, parseSystemLog, summarizeIps } from "../src/engine/logs.ts";
 import { appControl, openUrl, pushJson } from "../src/tools/app-control.ts";
 import { parseSince } from "../src/tools/app-logs.ts";
@@ -111,15 +111,29 @@ test("an app whose .app has a letter outside ASCII in its name is known by its n
   writeFileSync(join(dir, "answer"), `{\n    CFBundleDisplayName = "Home Assistant \\U0394";\n    CFBundleExecutable = "Home Assistant \\U0394";\n    CFBundleIdentifier = "io.example.home";\n    Path = "${escaped}";\n}\n`);
   writeFileSync(join(bin, "xcrun"), `#!/bin/sh\ncat "${join(dir, "answer")}"\n`, { mode: 0o755 });
   // plutil's answer for the plist of that very folder, and a failure for any other path.
-  writeFileSync(join(bin, "plutil"), `#!/bin/sh\n[ -d "$(dirname "$4")" ] || exit 1\ncase "$2" in CFBundleDisplayName) echo "Home Assistant Δ";; CFBundleExecutable) echo "Home Assistant Δ";; *) exit 1;; esac\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "plutil"), `#!/bin/sh\n[ -d "$(dirname "$4")" ] || exit 1\ncase "$2" in CFBundleDisplayName) echo "Home Assistant Δ";; CFBundleExecutable) printf 'Cafe\\xcc\\x81 \\xce\\x94\\n';; *) exit 1;; esac\n`, { mode: 0o755 });
   process.env.PATH = `${bin}:${path}`;
   try {
-    assert.deepEqual(await appInfo("UDID", "io.example.home"), { executable: "Home Assistant Δ", name: "Home Assistant Δ" });
+    assert.deepEqual(await appInfo("UDID", "io.example.home"), { executable: "Caf\u00e9 Δ", name: "Home Assistant Δ" });
     // With no plist to read, simctl's own words are taken back to the name as written.
     assert.equal(plistValue('CFBundleName = "Caf\\U00e9";', "CFBundleName"), "Café");
   } finally {
     process.env.PATH = path;
   }
+});
+
+test("an app's process is found whichever way its accented name is written in its path", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "simuse-pgrep-")), path = process.env.PATH;
+  writeFileSync(join(dir, "pgrep"), `#!/bin/sh\nprintf '%s' "$4" > "${join(dir, "pattern")}"\necho 42\n`, { mode: 0o755 });
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    assert.deepEqual(await appPids("UDID", "Caf\u00e9 (test)"), [42]);
+  } finally {
+    process.env.PATH = path;
+  }
+  const pattern = new RegExp(readFileSync(join(dir, "pattern"), "utf8"));
+  for (const name of ["Caf\u00e9 (test)", "Cafe\u0301 (test)"]) assert.match(`/x/Devices/UDID/data/Application/A1/${name}.app/${name} -arg`, pattern);
+  assert.doesNotMatch("/x/Devices/UDID/data/Application/A1/Cafe (test).app/Cafe (test)", pattern);
 });
 
 test("the CLI reads app_control the way people type it", () => {

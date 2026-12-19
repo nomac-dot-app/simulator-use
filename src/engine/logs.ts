@@ -67,6 +67,9 @@ export function cleanConsole(text: string): string[] {
     .filter((line) => line.trim() && !/^objc\[\d+\]: Class .* is implemented in both/.test(line));
 }
 
+/** A name with each accented letter as one: file names and reports have them either way. */
+const composed = (name: string) => name.normalize("NFC");
+
 export type Crash = { file: string; time: string; summary: string[] };
 
 /** Where macOS writes a user's crash reports. */
@@ -86,7 +89,7 @@ export async function crashReports(executable: string, since: number, of: { bund
   for (const dir of dirs) {
     let names: string[];
     try {
-      names = (await readdir(dir)).filter((n) => n.startsWith(`${executable}-`) && n.endsWith(".ips"));
+      names = (await readdir(dir)).filter((n) => composed(n).startsWith(`${composed(executable)}-`) && n.endsWith(".ips"));
     } catch {
       continue;
     }
@@ -184,7 +187,8 @@ export function summarizeIps(text: string, executable?: string): string[] {
   const thread = ips.threads?.find((t) => t.triggered) ?? ips.threads?.[ips.faultingThread ?? 0];
   const all = thread?.frames ?? [];
   const imageOf = (f: Frame) => ips.usedImages?.[f.imageIndex ?? -1]?.name ?? "?";
-  const own = (f: Frame) => Boolean(executable) && (imageOf(f) === executable || imageOf(f).startsWith(`${executable}.`));
+  const app = composed(executable ?? "");
+  const own = (f: Frame) => Boolean(app) && (composed(imageOf(f)) === app || composed(imageOf(f)).startsWith(`${app}.`));
   const lastOwn = all.reduce((last, f, i) => (own(f) ? i : last), -1);
   const frames = all.slice(0, lastOwn >= 0 ? Math.min(lastOwn + 3, 12) : 8).map((f) => {
     const image = imageOf(f);
