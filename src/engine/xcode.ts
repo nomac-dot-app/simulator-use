@@ -608,7 +608,84 @@ function readFailed(error: Error, what: string): Error {
 }
 
 /** skippedUpdates: the build did not ask the packages' remotes (-skipPackageUpdates). */
-export type BuildResult = { ok: boolean; errors: Issue[]; warnings: number; log: string; ms: number; tail: string[]; skippedUpdates?: boolean };
+export type BuildResult = { ok: boolean; errors: Issue[]; warnings: number; log: string; ms: number; tail: string[]; skippedUpdates?: boolean;
+  /** How many times the build was started again because Xcode had stopped working on it; hung: the last one stopped too. */
+  restarts?: number; hung?: boolean };
+
+/** How long a build may print nothing and use no processor before it counts as stopped for good. */
+const HUNG_AFTER_MS = 60_000;
+/** A test run's build: longer, as installing the app and starting the tests is as silent. Not once its tests started. */
+const TESTS_HUNG_AFTER_MS = 600_000;
+/** A build that hangs is started again this many times: each goes on from what the one before it had built. */
+const HUNG_RESTARTS = 4;
+/** Watched from here: before it Xcode may be fetching packages, which is silent and uses no processor on a slow line. */
+const BUILD_BEGAN = /^Build description signature: /;
+const TESTS_BEGAN = /^(?:Testing started|Test Suite '|Test run started|◇ )/;
+/**
+ * Xcode's own processes of a build (its service, its compilers and tools): at work when they use the processor. Any other
+ * is a project's script or what it runs, which may wait for a server or sleep: with one there the build is at work.
+ */
+const BUILD_PROCESSES = /(?:^|\/)(?:xcodebuild|taskpolicy|SWBBuildService|XCBBuildService)$|\.app\/Contents\/(?:Developer|SharedFrameworks)\//;
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Seconds from ps's time: 0:07.11, 1:02:03.45, 1-02:03:04. */
+const psSeconds = (time: string): number => {
+  const [days, rest] = time.includes("-") ? time.split("-") : ["0", time];
+  return Number(days) * 86_400 + rest!.split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+};
+
+/**
+ * The processor time a process and all it started have used, in seconds, from the lines of `ps -axo pid=,ppid=,time=,comm=`;
+ * undefined when it runs anything that is not Xcode's, or is gone.
+ */
+export function buildWork(ps: string, root: number): number | undefined {
+  const all = ps.split("\n").map((line) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line)).filter((m) => m !== null)
+    .map(([, pid, ppid, time, command]) => ({ pid: Number(pid), ppid: Number(ppid), time: psSeconds(time!), command: command! }));
+  const mine = all.filter((p) => p.pid === root);
+  if (!mine.length) return undefined;
+  for (const p of mine) mine.push(...all.filter((c) => c.ppid === p.pid && !mine.includes(c)));
+  // One that has ended and that its parent has not collected (a build service that stands still leaves them) does nothing.
+  if (mine.some((p) => p.pid !== root && !BUILD_PROCESSES.test(p.command) && !p.command.endsWith("<defunct>"))) return undefined;
+  return mine.reduce((sum, p) => sum + p.time, 0);
+}
+
+/**
+ * The output of the commands Xcode names as failed, from the build's log: what they printed, or that they printed nothing.
+ * For a failure with no line that reads as an error (a module of the SDK that did not compile ended in "with no error
+ * lines" and five warnings, the cause 4,000 lines up in a log the caller cannot open).
+ */
+export function failedCommands(log: string, most = 12): string[] {
+  const lines = log.split("\n");
+  const at = lines.lastIndexOf("The following build commands failed:");
+  if (at < 0) return [];
+  const out: string[] = [];
+  for (const line of lines.slice(at + 1)) {
+    const command = line.trim();
+    if (!command || /^\(\d+ failures?\)$/.test(command)) break;
+    if (/^Building (?:project|workspace) /.test(command)) continue;
+    // Its part of the log: from the line that names it to the next empty one, without the commands Xcode ran (indented).
+    const start = lines.findIndex((l, i) => i < at && (l === command || l.startsWith(`${command} (`)));
+    const end = start < 0 ? -1 : lines.findIndex((l, i) => i > start && !l.trim());
+    const said = start < 0 ? [] : lines.slice(start + 1, end < 0 ? at : end).filter((l) => l.trim() && !l.startsWith("    "));
+    out.push(`${command}:`, ...(said.length ? said.slice(-most).map((l) => `  ${l}`) : ["  it printed nothing"]));
+  }
+  return out.map((l) => (l.length > 400 ? `${l.slice(0, 399)}…` : l));
+}
+
+/** Why a build with no line that reads as an error failed: what its failed commands printed, else the log's end. */
+export async function whyFailed(result: BuildResult): Promise<string> {
+  if (result.hung) return `Xcode stopped working on it${result.restarts ? ` ${result.restarts + 1} times, each after it was started again` : ""} (its build service waits on itself), so it was ended. What it built is kept.\nNext: run it again, it goes on from there.`;
+  const said = failedCommands(await readFile(result.log, "utf8").catch(() => ""));
+  return said.length ? `Its failed commands:\n${said.slice(0, 40).join("\n")}` : `Its end:\n${result.tail.join("\n")}`;
+}
 
 /**
  * xcodebuild, or xcodebuild under taskpolicy's clamp when SIMULATOR_USE_BUILD_CLAMP is utility or background:
@@ -651,6 +728,24 @@ export async function build(project: Project, scheme: string, udid: string, opti
   }
 }
 
+/**
+ * One build, started again when Xcode stops working on it. Its build service can wait on itself for good: every thread of
+ * Xcode 27.2's SWBBuildService waited on the Swift driver's queues, 3 min into a build of 60 modules, and the build stood
+ * still at no processor time for the 29 min until it was ended (a phone's host on macOS 27.0, December 19, 2026; LIM-408).
+ * The next build of the same app stood still after 1 min, and the one after that went on from there to its end in 95 s.
+ */
+async function buildOnce(project: Project, scheme: string, udid: string, options: BuildOptions): Promise<BuildResult> {
+  let result = await buildRun(project, scheme, udid, options);
+  let ms = result.ms, restarts = 0;
+  while (result.hung && restarts < HUNG_RESTARTS) {
+    restarts++;
+    options.onLine?.("Xcode stopped working on this build (its build service waits on itself): started again from where it was.");
+    result = await buildRun(project, scheme, udid, { ...options, clean: false });
+    ms += result.ms;
+  }
+  return { ...result, ms, ...(restarts ? { restarts } : {}) };
+}
+
 /** A build, once more without -skipPackageUpdates when it skipped the remotes and Xcode could not resolve the packages. */
 async function buildResolving(project: Project, scheme: string, udid: string, options: BuildOptions): Promise<BuildResult> {
   const result = await buildOnce(project, scheme, udid, options);
@@ -659,7 +754,7 @@ async function buildResolving(project: Project, scheme: string, udid: string, op
   return buildOnce(project, scheme, udid, { ...options, freshPackages: true });
 }
 
-async function buildOnce(project: Project, scheme: string, udid: string, options: BuildOptions): Promise<BuildResult> {
+async function buildRun(project: Project, scheme: string, udid: string, options: BuildOptions): Promise<BuildResult> {
   const derived = derivedDataFor(project, options.xcode);
   await mkdir(derived, { recursive: true });
   await keepNewest(derived, /^(build|test)-\d+\.log$/, 9);
@@ -689,25 +784,49 @@ async function buildOnce(project: Project, scheme: string, udid: string, options
   // Its own process group, so a cancel stops the compilers it started too.
   const [command, commandArgs] = buildCommand(args);
   const child = spawn(command, commandArgs, { cwd: project.dir, detached: true, stdio: ["ignore", "pipe", "pipe"], env: xcodeEnv(options.xcode) });
-  options.onCancel?.(() => {
+  const end = (signal: NodeJS.Signals) => {
     try {
-      process.kill(-child.pid!, "SIGTERM");
+      process.kill(-child.pid!, signal);
     } catch {
       // Already finished.
     }
+  };
+  let cancelled = false;
+  options.onCancel?.(() => {
+    cancelled = true;
+    end("SIGTERM");
   });
+  // Looked at only while the build is silent: hung when its processes used no processor since the silence was first seen.
+  const after = Number(setting("BUILD_HUNG_MS")) || (options.action === "test" ? TESTS_HUNG_AFTER_MS : HUNG_AFTER_MS);
+  let heard = Date.now(), idle: { since: number; work: number } | undefined, hung = false, building = false;
+  const watch = setInterval(() => {
+    if (!building || hung || cancelled || Date.now() - heard < after / 4) return;
+    void run("ps", ["-axo", "pid=,ppid=,time=,comm="], { timeoutMs: 10_000 }).then(({ stdout }) => {
+      const work = buildWork(stdout, child.pid!);
+      if (work === undefined || !idle || idle.since < heard || work - idle.work > 0.5) { idle = work === undefined ? undefined : { since: Date.now(), work }; return; }
+      if (Date.now() - idle.since < after || hung || cancelled) return;
+      hung = true;
+      end("SIGTERM");
+      // It may not take the signal: what is left of it goes 5 s later.
+      setTimeout(() => end("SIGKILL"), 5_000).unref();
+    }, () => undefined);
+  }, after / 8);
+  watch.unref();
   const seen = new Set<string>();
   const errors: Issue[] = [];
   let warnings = 0;
   let pending = "";
   const tail: string[] = [];
   const take = (chunk: Buffer) => {
+    heard = Date.now();
     out.write(chunk);
     pending += chunk.toString("utf8");
     const lines = pending.split("\n");
     pending = lines.pop() ?? "";
     for (const line of lines) {
       options.onLine?.(line);
+      if (BUILD_BEGAN.test(line)) building = true;
+      else if (building && options.action === "test" && TESTS_BEGAN.test(line)) building = false;
       if (line.trim()) {
         tail.push(line.length > 200 ? `${line.slice(0, 199)}…` : line);
         if (tail.length > 8) tail.shift();
@@ -725,8 +844,11 @@ async function buildOnce(project: Project, scheme: string, udid: string, options
   child.stdout.on("data", take);
   child.stderr.on("data", take);
   const code = await new Promise<number | null>((resolveCode) => child.on("close", resolveCode));
-  out.end();
-  return { ok: code === 0, errors, warnings, log, ms: Date.now() - started, tail, skippedUpdates: packages.includes("-skipPackageUpdates") };
+  clearInterval(watch);
+  // Nothing of it may hold the build's database when the next one starts.
+  for (let i = 0; hung && i < 100 && alive(-child.pid!); i++) await new Promise((r) => setTimeout(r, 100));
+  await new Promise<void>((written) => out.end(written));
+  return { ok: code === 0, errors, warnings, log, ms: Date.now() - started, tail, skippedUpdates: packages.includes("-skipPackageUpdates"), ...(hung && code !== 0 && !cancelled ? { hung } : {}) };
 }
 
 /** The .app a Simulator build made: the scheme's own, never a test runner. */
