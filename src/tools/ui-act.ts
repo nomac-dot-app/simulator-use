@@ -5,14 +5,14 @@ import { fieldAt, isResolved, resolve, type Resolved } from "../act/resolve.ts";
 import { DEFAULT_HOLD_SECONDS, DEFAULT_WAIT_SECONDS, describeTarget, KEYS, maskedStep, parseStep, type Direction, type Step, type Target } from "../act/steps.ts";
 import type { Frame } from "../look/snapshot.ts";
 import { appPids, plainKeyboard, setPasteboard } from "../engine/apps.ts";
-import { permissionMode, permissionPrompt } from "../engine/prompts.ts";
+import { permissionMode, permissionPrompt, PROMPTS_ANSWERED, shareAllContacts } from "../engine/prompts.ts";
 import { batch, elementAt, liftFinger, moveFinger, pressButton, setSlider, typeStep } from "../engine/axe.ts";
 import { ToolError } from "../errors.ts";
 import { withLock } from "../engine/lock.ts";
 import { hasEngine } from "../engine/native.ts";
 import { listDevices, pickDevice } from "../engine/simctl.ts";
 import { currentApp, heldDevice } from "../engine/state.ts";
-import { type Input, readScreen, readWhenStill, settle, type SettleOptions } from "../look/read.ts";
+import { type Input, readScreen, readWhenStill, settle, type Settled, type SettleOptions } from "../look/read.ts";
 import { type AxNode, line, quote, render, type Element, type Snapshot } from "../look/snapshot.ts";
 import type { Tool, ToolResult } from "./types.ts";
 import { setting } from "../settings.ts";
@@ -47,6 +47,30 @@ const AXE_POLL_MS = 150;
 const SLIDER_THUMB_RADIUS = 14;
 /** After a tap that seems to change nothing, how long to keep looking before saying so. */
 const LATE_CHANGE_MS = 2_500;
+/**
+ * A screen iOS draws in another process (a photo, contact or file picker, the share sheet, Safari inside an app) shows
+ * nothing until that process has started: 2 to 5 s after the tap, the first time. While one is starting, this long from
+ * the tap (LIM-410, December 19, 2026).
+ */
+const STARTING_MS = 10_000;
+/** A target that is missing while something loads (a spinner that came with this call's steps or the last one's) is waited for this long. */
+const LOADING_MS = 10_000;
+/** The same while a part of the screen animates that has no words (a skeleton in the place of what loads). */
+const PLACEHOLDER_MS = 5_000;
+/**
+ * iOS's transitions (a cover, a sheet, a popover, a push, and their ways back) take 0.5 s, and the last of it moves nothing
+ * a pixel shows: until it has ended the screen that came takes no touch (a cover's button does its part and the cover
+ * stays), and the one that went is still in the tree. Measured December 19, 2026 on iOS 27.2 (LIM-413), from the tap:
+ * a full-screen cover was still at 0.40 s, taps at up to 0.52 s were lost and from 0.54 s on none was; its leaving was
+ * still at 0.36 s with the cover still read. This long after the first change, both are over.
+ */
+const TRANSITION_MS = 600;
+/** How long the contacts prompt's second step may take to show. */
+const SHARE_ALL_MS = 6_000;
+/** When the last transition on each Simulator will have ended: the next touch waits for it. */
+const transitionEnds = new Map<string, number>();
+/** A change this large a share of the screen is a transition (smallChangeShare in native/engine/Settle.swift). */
+const TRANSITION_SHARE = 0.1;
 
 class StepFailure extends Error {
   readonly next: string;
@@ -69,6 +93,11 @@ function exclusive<T>(udid: string, work: () => Promise<T>): Promise<T> {
   queues.set(udid, turn.catch(() => undefined));
   return turn;
 }
+
+/** Whether two frames have a part in common. */
+const meet = (a: Frame, b: Frame) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+/** Whether a point is in a frame, a point's width beside it counted in. */
+const holds = (f: Frame, p: { x: number; y: number }) => p.x >= f.x - 1 && p.x <= f.x + f.width + 1 && p.y >= f.y - 1 && p.y <= f.y + f.height + 1;
 
 /** Whether the element under a point is the one the last read put there. */
 function pinned(node: AxNode | undefined, e: Element): boolean {
@@ -228,6 +257,38 @@ const sweepIn = (f: Frame, direction: Direction, slow: boolean) => {
   return [slow ? "drag" : "swipe", "--start-x", `${x1}`, "--start-y", `${y1}`, "--end-x", `${x2}`, "--end-y", `${y2}`, ...(slow ? SCROLL_DRAG : SWIPE)];
 };
 
+/** A control less than this long the way the finger goes has no room for a swipe inside it. */
+const ROOM_TO_SWIPE = 100;
+/**
+ * A swipe or drag on a target: inside its box when it has room that way (a row to the side, a carousel), else from the
+ * point itself, or a small control's middle (a picker's wheel, a sheet's grabber, a chip of a strip), across the screen:
+ * 0.6 of its height for a swipe and 0.3 for a scroll, 0.45 of its width to the side, as far as the screen goes. A point
+ * had a 300 by 40 box around it before, so a swipe up there went 28 points and moved nothing (LIM-414, December 19, 2026).
+ */
+export const sweepOn = (r: Resolved, snap: Snapshot, direction: Direction, slow: boolean) => {
+  const upright = direction === "up" || direction === "down";
+  const f = r.element?.frame;
+  if (f && (upright ? f.height : f.width) >= ROOM_TO_SWIPE) return sweepIn(f, direction, slow);
+  const { width, height } = snap.display ?? { width: snap.screen.x + snap.screen.width, height: snap.screen.y + snap.screen.height };
+  const way = (upright ? (slow ? 0.3 : 0.6) * height : 0.45 * width) * (direction === "up" || direction === "left" ? -1 : 1);
+  const within = (v: number, size: number) => Math.round(Math.min(size - 4, Math.max(4, v)));
+  const to = upright ? { x: r.x, y: within(r.y + way, height) } : { x: within(r.x + way, width), y: r.y };
+  return [slow ? "drag" : "swipe", "--start-x", `${r.x}`, "--start-y", `${r.y}`, "--end-x", `${to.x}`, "--end-y", `${to.y}`, ...(slow ? SCROLL_DRAG : SWIPE)];
+};
+
+/** The field that typed text went into: the one whose text holds it now and did not before (a secure one: as many more dots). */
+export function typedInto(before: readonly Element[], after: readonly Element[], text: string): Element | undefined {
+  const shown = (e: Element | undefined) => e?.value || e?.label || "";
+  const fields = after.filter((e) => FIELDS.has(e.kind));
+  const was = (e: Element, i: number) => before.find((b) => b.kind === e.kind && (e.id ? b.id === e.id : b.x === e.x && b.y === e.y)) ?? (before.length === fields.length ? before[i] : undefined);
+  return fields.find((e, i) => {
+    const now = shown(e), then = shown(was(e, i));
+    if (now === then) return false;
+    if (e.kind === "securefield") return /^[•●]+$/.test(now) && now.length === (/^[•●]+$/.test(then) ? then.length : 0) + [...text].length;
+    return loose(text) === "" ? now.includes(text) : loose(now).includes(loose(text));
+  });
+}
+
 /**
  * Key presses for text. AXe types only what a US keyboard has; anything else (é, 日本, emoji, a new line)
  * goes through the Simulator's clipboard and a paste, which iOS takes from a keyboard shortcut without asking.
@@ -245,7 +306,8 @@ const tapStep = (r: Resolved) => `tap -x ${r.x} -y ${r.y}${r.element && (r.eleme
 /** Scrolling down shows what is below, so the finger moves up. */
 const OPPOSITE: Record<Direction, Direction> = { up: "down", down: "up", left: "right", right: "left" };
 
-async function act(udid: string, deviceLabel: string, lines: string[], called: number): Promise<ToolResult> {
+/** The steps of one call, in order (exported for its tests). */
+export async function act(udid: string, deviceLabel: string, lines: string[], called: number): Promise<ToolResult> {
   // The budget counts from the call, so time spent queued behind another call on this Simulator is in it.
   const started = called;
   const steps = lines.map(parseStep);
@@ -261,6 +323,8 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
   const notes: string[] = [];
   // The field typed text goes into: the last field tapped or filled in this call.
   let field: Element | undefined;
+  /** A key was pressed since: return or tab may have moved the focus to another field. */
+  let focusMoved = false;
   // After typing, the last read may be out of date (an on-screen keyboard can scroll the form), so the next
   // tap first checks the one element under its point (0.15 s) instead of reading the whole screen (0.45 s).
   // A read given again is checked the same way before its first tap.
@@ -270,9 +334,41 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
     stale = false;
     return snap;
   };
+  /**
+   * What the next step waits for. The words of something loading (a HUD's "Please wait") may come and go while a step
+   * waits for the load to end, so with such a step next the loading screen is the answer.
+   */
+  let awaited: Target | undefined;
+  /** The last wait's answer: what it said is loading or starting. */
+  let last: Settled | undefined;
+  const transitionOver = async () => {
+    const left = (transitionEnds.get(udid) ?? 0) - Date.now();
+    if (left > 0) await sleep(Math.min(left, TRANSITION_MS));
+  };
+  /** Sends steps with nothing to wait for after them (typing, a tap that focuses a field). */
+  const sent = async (steps: string[]) => {
+    await transitionOver();
+    await batch(udid, steps);
+  };
   /** Sends the input (if any) and waits until the screen holds still, then reads it. */
   const settled = async (n: number, input?: Input, options?: SettleOptions) => {
-    const s = await settle(udid, snap.app, input, options);
+    const was = snap;
+    if (input) await transitionOver();
+    let s = await settle(udid, snap.app, input, { ...(awaited && !isResolved(resolve(was, awaited)) ? { loadingToo: true } : {}), ...options });
+    if (input && s.changed && s.began !== undefined) {
+      // A finger drawn over the screen moves much of it by itself (a row's actions, a scroll): that is no transition.
+      const own = "gesture" in input && !was.modal && !s.snap.modal;
+      const ends = s.began + TRANSITION_MS, large = !own && (s.share ?? 0) >= TRANSITION_SHARE;
+      if (large || s.snap.modal !== was.modal || s.snap.app !== was.app || s.snap.title !== was.title) transitionEnds.set(udid, ends);
+      // Much of the screen moved, or something is in front, and it reads as it did: what went may be in the tree until its
+      // transition has ended, so it is read again then.
+      const same = render(s.snap) === render(was);
+      if (Date.now() < ends && ((large && same) || (was.modal && s.snap.modal && (large || same)))) {
+        await sleep(ends - Date.now());
+        s = { ...s, snap: (await readScreen(udid, false)).snap };
+      }
+    }
+    last = s;
     const note = `step ${n}: the screen was still changing after ${Math.round((options?.timeoutMs ?? 4_000) / 100) / 10} s`;
     if (!s.settled && !notes.some((x) => x.startsWith(note.replace(/ after .*$/, "")))) notes.push(note);
     snap = s.snap;
@@ -307,7 +403,11 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
       && !(e.frame.x <= o.frame.x && e.frame.y <= o.frame.y && e.frame.x + e.frame.width >= o.frame.x + o.frame.width && e.frame.y + e.frame.height >= o.frame.y + o.frame.height));
     const others = over(r.x, r.y);
     if (!others.length) return r;
-    if (pinned(await elementAt(udid, r.x, r.y), e)) return r;
+    const there = await elementAt(udid, r.x, r.y);
+    if (pinned(there, e)) return r;
+    // An answer that is not at the point at all says nothing of what is over it: a bar may answer for all of itself with
+    // one of its elements (Safari's inside an app: its address, 110 points beside the Close button asked about).
+    if (there?.frame && !holds(there.frame, r)) return r;
     // The part of it on screen, away from its middle: a quarter in from each side.
     const f = e.frame, { screen } = snap;
     const left = Math.max(f.x, screen.x), right = Math.min(f.x + f.width, screen.x + screen.width), top = Math.max(f.y, screen.y), bottom = Math.min(f.y + f.height, screen.y + screen.height);
@@ -322,9 +422,11 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
   const locate = async (target: Target): Promise<Resolved> => {
     let r = resolve(snap, target);
     if (stale && isResolved(r) && r.element && !pinned(await elementAt(udid, r.x, r.y), r.element)) r = resolve(await fresh(), target);
-    // An alert or sheet in front, read just now: what is behind it is not coming while it is there.
-    if (!isResolved(r) && !r.ambiguous && snap.modal && !stale) fail(r);
-    const deadline = Date.now() + FIND_WAIT_MS;
+    // An alert or sheet in front, read just now: what is behind it is not coming while it is there. A sheet that a step
+    // of this call touched may still bring it (the next sheet, or its own content once loaded).
+    if (!isResolved(r) && !r.ambiguous && snap.modal && !stale && !(acted && snap.modal === "screen")) fail(r);
+    const began = Date.now();
+    let deadline = began + FIND_WAIT_MS;
     const watched = await hasEngine(udid);
     const stillMs = acted ? FIND_STILL_AFTER_ACT_MS : FIND_STILL_MS;
     // Since when the screen has been as it is, a control easing out aside (it was read still just now).
@@ -347,8 +449,16 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
         // or with only a control easing out (a tab bar's glass after a tap on a tab), it is not coming.
         const s = await settle(udid, snap.app, undefined, { firstChangeMs: Math.max(50, stillMs - (Date.now() - calmSince)), timeoutMs: Math.max(500, deadline - Date.now()) });
         snap = s.snap;
+        last = s;
         stale = false;
         r = resolve(snap, target);
+        // What it waits for may be what is loading, or a screen that has not started to show: waited for longer.
+        if (s.loading) deadline = Math.max(deadline, began + LOADING_MS);
+        if (s.starting) deadline = Math.max(deadline, began + STARTING_MS);
+        // What animates after a step with no word in it is a page's placeholder as its content loads, or a picture.
+        const wordless = acted && s.animating?.some((part) => !snap.elements.some((e) => e.kind !== "image" && (e.label || e.value) && meet(e.frame, part)));
+        if (wordless) deadline = Math.max(deadline, began + PLACEHOLDER_MS);
+        if (s.loading || s.starting || wordless) { calmSince = Date.now(); continue; }
         if (s.changed === false) break;
         // A control easing out is not the screen changing: the still time runs on through it.
         if (!s.animating) calmSince = Date.now();
@@ -421,8 +531,9 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
         const r = await locate(step.target);
         const was = render(snap);
         if (r.element && FIELDS.has(r.element.kind)) {
-          await batch(udid, [tapStep(r)]);
+          await sent([tapStep(r)]);
           field = r.element;
+          focusMoved = false;
           stale = true;
           return;
         }
@@ -438,8 +549,11 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
         // before saying nothing happened: until the screen changes from what was last read (and holds still),
         // which the engine sees in the screen's pixels as it happens.
         // Within the window: a screen that never holds still is read as it is at its end, not 4 s later.
-        for (const until = Date.now() + LATE_CHANGE_MS; render(snap) === was && Date.now() < until; ) {
-          const left = Math.max(1, until - Date.now());
+        // One of iOS's own screens may have to start first: waited for while it does.
+        const tapped = Date.now();
+        const until = () => tapped + (render(snap) === was && last?.starting ? STARTING_MS : LATE_CHANGE_MS);
+        while ((render(snap) === was || last?.starting) && Date.now() < until()) {
+          const left = Math.max(1, Math.min(LATE_CHANGE_MS, until() - Date.now()));
           await settled(n, undefined, { firstChangeMs: left, baseline: "kept", timeoutMs: Math.max(1_000, left) });
         }
         if (render(snap) === was) {
@@ -465,11 +579,12 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
         // were lost on it (a paste that never landed, November 22, 2026), so the tap is let settle first.
         if (r.element?.web) {
           await settled(n, { steps: [`tap -x ${r.x} -y ${r.y}`] });
-          await batch(udid, ["key-combo --modifiers 227 --key 4", `key ${KEYS.delete}`, ...(step.text ? await typing(udid, step.text, kind !== "securefield") : [])]);
+          await sent(["key-combo --modifiers 227 --key 4", `key ${KEYS.delete}`, ...(step.text ? await typing(udid, step.text, kind !== "securefield") : [])]);
         } else {
-          await batch(udid, [`tap -x ${r.x} -y ${r.y}`, "sleep 0.15", "key-combo --modifiers 227 --key 4", `key ${KEYS.delete}`, ...(step.text ? await typing(udid, step.text) : [])]);
+          await sent([`tap -x ${r.x} -y ${r.y}`, "sleep 0.15", "key-combo --modifiers 227 --key 4", `key ${KEYS.delete}`, ...(step.text ? await typing(udid, step.text) : [])]);
         }
         field = r.element;
+        focusMoved = false;
         stale = true;
         if (!step.text) return;
         let shown = await readBack(r, step.text, kind, (s) => readBackVerdict(kind, s, step.text) === "exact");
@@ -498,18 +613,31 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
         return;
       }
       case "type": {
-        await batch(udid, await typing(udid, step.text));
-        if (field && field.kind !== "securefield") {
-          const at = { x: field.x, y: field.y, element: field };
-          const shown = await readBack(at, step.text, field.kind, (s) => loose(s).includes(loose(step.text)));
-          if (!loose(shown).includes(loose(step.text))) {
-            await fresh();
-            throw new StepFailure(`The field shows ${quote(shown)}, without ${quote(step.text)}.`, "Use fill #id text, which focuses the field and checks it.");
-          }
-        } else if (!field) {
-          notes.push(`step ${n}: typed without a known field, so it was not checked; fill #id text checks it`);
-        }
+        const known = field && !focusMoved ? field : undefined;
+        // The field that has the focus is not known (none was touched, or a key has moved it since): the one whose text
+        // the keys change is it.
+        const before = known ? [] : (stale ? await fresh() : snap).elements.filter((e) => FIELDS.has(e.kind));
+        await sent(await typing(udid, step.text));
         stale = true;
+        if (known) {
+          if (known.kind === "securefield") return;
+          const at = { x: known.x, y: known.y, element: known };
+          const shown = await readBack(at, step.text, known.kind, (s) => loose(s).includes(loose(step.text)));
+          if (loose(shown).includes(loose(step.text))) return;
+          await fresh();
+          throw new StepFailure(`The field shows ${quote(shown)}, without ${quote(step.text)}.`, "Use fill #id text, which focuses the field and checks it.");
+        }
+        for (const until = Date.now() + READ_BACK_MS; before.length; await sleep(AXE_POLL_MS)) {
+          const into = typedInto(before, (await fresh()).elements, step.text);
+          if (into) {
+            field = into;
+            focusMoved = false;
+            return;
+          }
+          if (Date.now() >= until) break;
+        }
+        if (field) throw new StepFailure(`No field shows ${quote(step.text)}.`, "Use fill #id text, which focuses the field and checks it.");
+        notes.push(`step ${n}: typed without a known field, so it was not checked; fill #id text checks it`);
         return;
       }
       case "scroll":
@@ -540,8 +668,7 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
         const direction = slow ? OPPOSITE[step.direction] : step.direction;
         if (step.target) {
           const r = await locate(step.target);
-          const f = r.element?.frame ?? { x: r.x - 150, y: r.y - 20, width: 300, height: 40 };
-          await settled(n, { gesture: sweepIn(f, direction, slow) });
+          await settled(n, { gesture: sweepOn(r, snap, direction, slow) });
         } else {
           await settled(n, { gesture: sweep(snap, direction, slow) });
         }
@@ -600,6 +727,7 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
         return;
       case "key":
         await settled(n, { steps: [`key ${KEYS[step.key]}`] });
+        focusMoved = true;
         return;
       case "pause":
         await sleep(step.seconds * 1000);
@@ -614,7 +742,9 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
         const waitSeconds = which.whole ? DEFAULT_WAIT_SECONDS : step.seconds;
         // Within what is left of the call's 45 s, so two long waits can't run past it.
         const deadline = Math.min(Date.now() + waitSeconds * 1000, started + BUDGET_MS - 2_000);
-        const there = (t: Target) => { const r = resolve(snap, t); return isResolved(r) || Boolean(r.ambiguous); };
+        const found = (s: Snapshot, t: Target) => { const r = resolve(s, t); return isResolved(r) || Boolean(r.ambiguous); };
+        // What a half sheet or the share sheet leaves in sight beside it is on the screen too, though it takes no touch.
+        const there = (t: Target) => found(snap, t) || (snap.behind !== undefined && found({ ...snap, elements: snap.behind, tabs: [], offscreen: [] }, t));
         const met = () => {
           // Text that matches more than one element is there all the same.
           const present = there(target) || (step.op === "wait" && step.whole !== undefined && there(step.whole));
@@ -653,13 +783,24 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
   const granting = launched && (await permissionMode(udid, launched.bundleId)) === "grant";
   let answered = 0;
   const answerPrompts = async (n: number) => {
-    while (granting && answered < 3 && snap.modal === "alert" && snap.app.endsWith(" · system alert")) {
+    while (granting && answered < PROMPTS_ANSWERED && snap.modal === "alert" && snap.app.endsWith(" · system alert")) {
       const prompt = permissionPrompt(snap, snap.app.slice(0, -" · system alert".length));
       const allow = prompt && snap.elements.find((e) => e.kind === "button" && e.label === prompt.allow);
       if (!prompt || !allow) return;
       answered++;
       await settled(n, { steps: [`tap -x ${allow.x} -y ${allow.y}`] });
-      notes.push(`step ${n}: answered iOS's prompt ${quote(prompt.title)} (${prompt.allow}); app_run with permissions: "ask" keeps them`);
+      let said = prompt.allow;
+      if (said === "Continue") {
+        // The contacts prompt goes on in a sheet of another process, a moment later.
+        const deadline = Date.now() + SHARE_ALL_MS;
+        while (!shareAllContacts(snap) && Date.now() < deadline) await settled(n, undefined, { firstChangeMs: 1_000 });
+        const all = shareAllContacts(snap), at = snap.elements.find((e) => e.label === all);
+        if (all && at) {
+          await settled(n, { steps: [`tap -x ${at.x} -y ${at.y}`] });
+          said += `, ${all}`;
+        }
+      }
+      notes.push(`step ${n}: answered iOS's prompt ${quote(prompt.title)} (${said}); app_run with permissions: "ask" keeps them`);
     }
   };
 
@@ -669,6 +810,8 @@ async function act(udid: string, deviceLabel: string, lines: string[], called: n
     }
     try {
       const stepStarted = Date.now();
+      const next = steps[i + 1];
+      awaited = typeof next === "object" && next.op === "wait" ? next.target : undefined;
       await run(steps[i] as Step, i + 1);
       if (!stale) await answerPrompts(i + 1);
       if (setting("DEBUG")) process.stderr.write(`simulator-use: step ${i + 1} ${maskedStep(lines[i]!)} ${Date.now() - stepStarted} ms\n`);
