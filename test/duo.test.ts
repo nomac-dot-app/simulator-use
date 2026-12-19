@@ -18,6 +18,7 @@ import { readScreen, settle } from "../src/look/read.ts";
 import { deviceUse, screenWords } from "../src/tools/device-use.ts";
 import { screenRecord } from "../src/tools/screen-record.ts";
 import { deviceLine } from "../src/tools/ui-look.ts";
+import { restoreEnv } from "./env.ts";
 import { fragment, initSegment } from "./fixtures/fmp4.ts";
 
 const DUO = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
@@ -91,7 +92,7 @@ async function withDuo(env: Record<string, string>, work: () => Promise<void>): 
     await work();
   } finally {
     closeEngines();
-    process.env = saved;
+    restoreEnv(saved);
   }
   const requests = readFileSync(join(dir, "requests.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
   const simctl = readFileSync(join(dir, "simctl.log"), "utf8").trim().split("\n").filter(Boolean);

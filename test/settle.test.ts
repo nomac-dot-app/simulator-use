@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import { closeEngines } from "../src/engine/native.ts";
 import { readScreen, settle } from "../src/look/read.ts";
+import { restoreEnv } from "./env.ts";
 
 /** Runs work against the fake engine (fixtures/fake-engine-settle.mjs) in a given mode; answers the requests it got. */
 async function withFakeEngine(env: Record<string, string>, work: (udid: string) => Promise<void>): Promise<Array<Record<string, unknown>>> {
@@ -19,7 +20,7 @@ async function withFakeEngine(env: Record<string, string>, work: (udid: string) 
     await work(udid);
   } finally {
     closeEngines(udid);
-    process.env = saved;
+    restoreEnv(saved);
   }
   const requests = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
   rmSync(dir, { recursive: true, force: true });
