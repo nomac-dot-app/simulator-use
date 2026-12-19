@@ -29,8 +29,8 @@ export async function appInfo(udid: string, bundleId: string): Promise<{ executa
     const fromPlist = async (key: string) =>
       path ? (await run("plutil", ["-extract", key, "raw", join(path, "Info.plist")], { timeoutMs: 10_000 }).catch(() => undefined))?.stdout.trim() || undefined : undefined;
     const name = (await fromPlist("CFBundleDisplayName")) ?? (await fromPlist("CFBundleName")) ?? plistValue(stdout, "CFBundleDisplayName") ?? plistValue(stdout, "CFBundleName");
-    // Composed (é one letter, not e and an accent): the build writes the plist's decomposed, and the system log matches a
-    // process by the composed name alone (measured on iOS 27.2).
+    // Composed (é one letter, not e and an accent, as simctl prints it): the system log matches a process by the composed
+    // name alone (measured on iOS 27.2).
     return { executable: ((await fromPlist("CFBundleExecutable")) ?? plistValue(stdout, "CFBundleExecutable"))?.normalize("NFC"), name };
   } catch {
     return undefined;

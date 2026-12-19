@@ -36,6 +36,12 @@ test("system log lines read short: time, level, the app's own category, the mess
   assert.ok(!lines.some((l) => l.text.includes("didChangeInheritances")));
 });
 
+// As `log show` printed an app named "Tést Δ" (iOS 27.2, December 19, 2026).
+test("an app whose name has spaces keeps its system log lines", () => {
+  const lines = parseSystemLog("2026-12-19 12:32:06.908 Df Tést Δ[4762:51bc] [com.example.test.unitest:start] own log line\n2026-12-19 12:32:07.000 E  My Demo App[12:a] (My Demo App) read [4:2] of it", "com.example.test.unitest");
+  assert.deepEqual(lines.map((l) => `${l.level}|${l.text}`), ["|start: own log line", "error|(My Demo App): read [4:2] of it"]);
+});
+
 test("print output loses the Simulator's start-up noise and carriage returns", () => {
   const text = "objc[94461]: Class UIAccessibilityLoaderWebShared is implemented in both /a and /b. One of the duplicates must be removed or renamed.\r\nSign In tapped, ok: false\r\n\r\nDemo/App.swift:64: Fatal error: Demo crash\r\n";
   assert.deepEqual(cleanConsole(text), ["Sign In tapped, ok: false", "Demo/App.swift:64: Fatal error: Demo crash"]);

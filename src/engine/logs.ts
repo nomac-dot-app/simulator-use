@@ -12,7 +12,8 @@ export type LogLine = { time: string; level: string; text: string };
 
 const LEVELS: Record<string, string> = { Df: "", I: "info", Db: "debug", E: "error", F: "fault" };
 /** `2026-10-19 01:56:22.114 E  Demo[94957:88904] (Sender) [subsystem:category] message`; sender and subsystem are optional. */
-const COMPACT = /^\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d\.\d+) (\w+)\s+\S+?\[\d+:\w+\] (?:\(([^)]+)\) )?(?:\[([^\]]+)\] )?(.*)$/;
+// The process's name may hold spaces (My Demo App): until December 19, 2026 such an app's lines were all dropped.
+const COMPACT = /^\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d\.\d+) (\w+)\s+\S.*?\[\d+:\w+\] (?:\(([^)]+)\) )?(?:\[([^\]]+)\] )?(.*)$/;
 
 /** Parses `log show --style compact`. Activity lines (type A) are bookkeeping, never kept. */
 export function parseSystemLog(output: string, appSubsystem?: string): LogLine[] {
