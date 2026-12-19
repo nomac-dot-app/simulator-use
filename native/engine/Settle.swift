@@ -179,7 +179,7 @@ var keptRead: KeptRead?
 
 /** What a read was asked with: a kept read is given again only for the same request. */
 func readOptions(keys: Set<FBAXKeys>, nested: Bool) -> String {
-  "\(keys.map(\.rawValue).sorted().joined(separator: ","))|\(nested)|\(webScanOn)|\(webBudget)|\(readRemote != nil)|\(readProfile)"
+  "\(keys.map(\.rawValue).sorted().joined(separator: ","))|\(nested)|\(webScanOn)|\(hostedOn)|\(webBudget)|\(readRemote != nil)|\(readProfile)"
 }
 
 /**
@@ -213,34 +213,17 @@ func mergedParts(_ parts: [CGRect]) -> [CGRect] {
 }
 
 /**
- * Whether two reads of an element agree: its label, value, id, role and app, and its frame to 1.5 points; or, with
- * easing (a control that is still easing into place: iOS 27's glass buttons report their frame as it is drawn, a few
- * points off until they rest), frames that mostly cover each other.
- */
-func sameElement(_ a: [String: Any], _ b: [String: Any], easing: Bool = false) -> Bool {
-  let text = { (n: [String: Any], key: String) in n[key].map { "\($0)" } ?? "" }
-  // pid too: the same screen drawn again by a relaunched app is another app's tree.
-  guard ["AXLabel", "AXValue", "AXUniqueId", "role", "pid"].allSatisfy({ text(a, $0) == text(b, $0) }), let fa = frameOf(a), let fb = frameOf(b) else { return false }
-  if abs(fa.minX - fb.minX) <= 1.5 && abs(fa.minY - fb.minY) <= 1.5 && abs(fa.width - fb.width) <= 1.5 && abs(fa.height - fb.height) <= 1.5 { return true }
-  guard easing else { return false }
-  let shared = fa.intersection(fb)
-  return !shared.isNull && shared.width * shared.height >= 0.6 * max(fa.width * fa.height, fb.width * fb.height)
-}
-
-/** Roles that say something is loading: a part of the screen that animates there is waited for, as the screen is. */
-let loadingRoles: Set<String> = ["AXProgressIndicator", "AXBusyIndicator"]
-
-/**
  * Whether the part of the screen that is still animating reads as the tree has it: each of the tree's elements there
  * (up to eight, the smallest first: the ones the motion is on), hit at its middle, must answer an element the tree
  * has at that point with the same label, value, id, role and frame. False too when one of them is something loading
- * (a progress indicator: what it waits for is what the caller wants to read), or when there is nothing to check.
+ * that came with the last input (what it waits for is what the caller wants to read; one that was spinning before holds
+ * nothing up; loadingToo takes it as it is), or when there is nothing to check.
  */
 /** Why the last regionHolds said no (for a trace). */
 var regionFailure: String? = nil
 
 @MainActor
-func regionHolds(_ simulator: FBSimulator, _ tree: Any, _ regions: [CGRect]) async -> Bool {
+func regionHolds(_ simulator: FBSimulator, _ tree: Any, _ regions: [CGRect], loadingToo: Bool = false) async -> Bool {
   var all: [[String: Any]] = []
   func walk(_ node: Any) {
     if let list = node as? [Any] { list.forEach(walk); return }
@@ -254,7 +237,7 @@ func regionHolds(_ simulator: FBSimulator, _ tree: Any, _ regions: [CGRect]) asy
   let regions = regions.filter { $0.width >= 3 && $0.height >= 3 }
   let there = all.filter { n in frameOf(n).map { f in onDisplay(f) && regions.contains { $0.intersects(f) } } == true }
   regionFailure = nil
-  if there.contains(where: { loadingRoles.contains($0["role"] as? String ?? "") }) { regionFailure = "something loading"; return false }
+  if !loadingToo, there.contains(where: { isLoading($0) && frameOf($0).map(cameWithInput) == true }) { regionFailure = "something loading"; return false }
   let screen = Double(display.width * display.height)
   // Elements with something to compare (a label, a value or an id): the leaves, which a hit at their middle answers
   // (a container's middle answers whatever of its own is nearest), else the containers smaller than half the screen.
@@ -374,12 +357,13 @@ func reusableRead(_ simulator: FBSimulator, keys: Set<FBAXKeys>, nested: Bool, m
  * already) and to hold still, and reads it. A read starts once the screen has held still for startMs, and counts
  * only if nothing changed while it ran and for guardMs after, and the screen has been still for quietMs in all;
  * otherwise it is dropped and the wait goes on. Past timeoutMs the screen is read as it is (settled false).
+ * loadingToo: a screen still but for something loading is an answer (the caller waits for words on it that may go again).
  * baseline "kept": what counts as a change is a difference from the kept read's screen (a change that came just
  * before this request), else from the screen as the request starts.
  */
 @MainActor
 func settleRead(_ simulator: FBSimulator, input: (() async throws -> Void)?, firstChangeMs: Double, quietMs: Double, startMs: Double, guardMs: Double,
-                timeoutMs: Double, keys: Set<FBAXKeys>, fromKept: Bool, traced: Bool = false, wholeStill: Bool = false) async throws -> [String: Any] {
+                timeoutMs: Double, keys: Set<FBAXKeys>, fromKept: Bool, traced: Bool = false, wholeStill: Bool = false, loadingToo: Bool = false) async throws -> [String: Any] {
   let t0 = Date()
   func elapsed() -> Double { Date().timeIntervalSince(t0) * 1000 }
   // For a look at where the time goes (traced): each change that counted, as [ms, x, y, width, height] in points.
@@ -411,6 +395,7 @@ func settleRead(_ simulator: FBSimulator, input: (() async throws -> Void)?, fir
   var lastScreen = 0.0
   var smallParts: [CGRect] = []
   var lastWasSmall = false
+  var largestChange = 0.0
   func changedNow() -> Change {
     guard tracker.changed() else { return .none }
     if traced, trace.count < 600 {
@@ -418,6 +403,7 @@ func settleRead(_ simulator: FBSimulator, input: (() async throws -> Void)?, fir
       trace.append([Int(elapsed()), Int(b.minX), Int(b.minY), Int(b.width), Int(b.height), tracker.lastKind == .box ? Int(tracker.lastArea) : -1])
     }
     var small = false
+    if tracker.lastKind != .again, display.width > 0 { largestChange = max(largestChange, tracker.lastKind == .whole ? 1 : min(1, tracker.lastArea / Double(display.width * display.height))) }
     switch tracker.lastKind {
     case .box:
       if !strict, smallArea > 0, tracker.lastArea <= smallArea {
@@ -463,7 +449,13 @@ func settleRead(_ simulator: FBSimulator, input: (() async throws -> Void)?, fir
     var answer: [String: Any] = ["tree": tree, "settled": settled, "changed": changed, "waited_ms": Int(elapsed()), "reads": reads, "dropped": dropped, "read_ms": readMs,
                                  "first_change_ms": Int(firstChangeAt), "kept": kept, "watched": true]
     if let box = tracker.lastBox { answer["last_change"] = rectArray(box) }
+    // How much of the screen the largest change was: a transition, or a highlight.
+    if largestChange > 0 { answer["changed_share"] = (largestChange * 1000).rounded() / 1000 }
+    if loadingNow.contains(where: cameWithInput) { answer["loading"] = true }
+    let starting = startingScreens()
+    if !starting.isEmpty { answer["starting"] = starting }
     if !animating.isEmpty { answer["animating"] = animating.map(rectArray); answer["checks"] = checks }
+    if input != nil { answer["input_ms"] = Int(inputEnd) }
     if traced { answer["trace"] = trace; answer["input_ms"] = Int(inputEnd); if !failures.isEmpty { answer["region_failures"] = failures } }
     return answer
   }
@@ -540,7 +532,7 @@ func settleRead(_ simulator: FBSimulator, input: (() async throws -> Void)?, fir
     // bar's glass settling: 1.7 s after a tap on a tab, November 22, 2026). The read stands if the elements there
     // read, one point each, as it has them, and none of them is something loading.
     checks += 1
-    if await regionHolds(simulator, tree, animating) { return finish(tree, settled: true, changed: true, kept: true, animating: animating) }
+    if await regionHolds(simulator, tree, animating, loadingToo: loadingToo) { return finish(tree, settled: true, changed: true, kept: true, animating: animating) }
     failures.append("\(Int(elapsed())): \(regionFailure ?? "?") in \(animating.map(rectArray))")
     strict = true; smallParts = []; lastScreen = elapsed(); last = lastScreen; dropped += 1; dropRead = (tree, last)
   }

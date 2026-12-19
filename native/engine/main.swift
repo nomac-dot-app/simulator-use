@@ -48,9 +48,10 @@ let outputKeys: Set<FBAXKeys> = [.label, .frame, .value, .uniqueID, .type, .titl
 /**
  * What simulator-use's screen reads use (src/look/snapshot.ts), asked for with "lean": the frame once (as a
  * dictionary), no title, hint or contentRequired. About a tenth fewer calls into the phone per read (October 31: 907
- * against 1009 for the sign-in screen's 102 elements, 190 against 211 ms).
+ * against 1009 for the sign-in screen's 102 elements, 190 against 211 ms). The traits say what is loading (Layers.swift; 5 ms
+ * of 128 on the same kind of screen, December 19).
  */
-let leanKeys: Set<FBAXKeys> = [.label, .frameDict, .value, .uniqueID, .type, .role, .roleDescription, .subrole, .enabled, .pid]
+let leanKeys: Set<FBAXKeys> = [.label, .frameDict, .value, .uniqueID, .type, .role, .roleDescription, .subrole, .enabled, .pid, .traits]
 
 func keyNamed(_ name: String) -> FBAXKeys? {
   switch name {
@@ -90,6 +91,8 @@ var lastReadReport: [String: Any] = [:]
  * (webScan below), within webBudget seconds, and reuses the result while the screen's pixels are unchanged.
  */
 var webScanOn = true
+/** Other processes' screens in the read (Hosted.swift); false: the frontmost app's own tree alone. */
+var hostedOn = true
 var webBudget: TimeInterval = 2.5
 var screenWatcher: DamageWatcher? = nil
 var lastWebScan: (seed: UInt32, region: CGRect, elements: [[String: Any]])? = nil
@@ -572,6 +575,14 @@ final class PhoneProcesses: @unchecked Sendable {
     let booted = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6
     return Date().timeIntervalSince1970 - booted < seconds
   }
+  /** Every process of the phone now. */
+  func children() -> Set<pid_t> {
+    lock.lock(); defer { lock.unlock() }
+    guard findLaunchd() > 0 else { return [] }
+    var pids = [pid_t](repeating: 0, count: 4096)
+    let n = proc_listchildpids(launchd, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+    return Set(pids.prefix(Int(max(0, n))).filter { $0 > 0 })
+  }
   /** The phone's launchd_sim, found again when the pid known no longer is it. Under the lock. */
   private func findLaunchd() -> pid_t {
     if launchd <= 0 || !(fetcher.processInfo(for: launchd)?.arguments.contains { $0.contains(udid) } ?? false) {
@@ -766,36 +777,6 @@ func installPersistentBootstrap() {
   method_setImplementation(method, hook)
   hookInstalled = class_getClassMethod(cls, sel).map(method_getImplementation) == hook
 }
-func nodeCount(_ tree: Any) -> Int {
-  if let list = tree as? [Any] { return list.reduce(0) { $0 + nodeCount($1) } }
-  guard let n = tree as? [String: Any] else { return 0 }
-  return 1 + ((n["children"] as? [Any]).map(nodeCount) ?? 0)
-}
-/**
- * A number from FBSimulatorControl's dictionaries. A pid comes as a pid_t (Int32) inside Any, which `as? Int`
- * does not take: every pid read that way was nil.
- */
-func intValue(_ value: Any?) -> Int? {
-  if let i = value as? Int { return i }
-  if let i = value as? Int32 { return Int(i) }
-  if let n = value as? NSNumber { return n.intValue }
-  return nil
-}
-/** A number as FBSimulatorControl's dictionaries hold it: a Double, or an NSNumber that `as? Double` does not always take. */
-func number(_ value: Any?) -> Double? {
-  if let d = value as? Double { return d }
-  if let n = value as? NSNumber { return n.doubleValue }
-  if let f = value as? CGFloat { return Double(f) }
-  return nil
-}
-/** An element's frame: FBSimulatorControl's "frame" dictionary, or its "AXFrame" string. */
-func frameOf(_ node: [String: Any]) -> CGRect? {
-  if let f = node["frame"] as? [String: Any], let x = number(f["x"]), let y = number(f["y"]), let w = number(f["width"]), let h = number(f["height"]) {
-    return CGRect(x: x, y: y, width: w, height: h)
-  }
-  if let text = node["AXFrame"] as? String { return NSRectFromString(text) }
-  return nil
-}
 // MARK: An app in a window
 
 /**
@@ -808,13 +789,6 @@ func frameOf(_ node: [String: Any]) -> CGRect? {
  * the one the app's own elements answer to is kept. The tree's frames are then screen points, like taps, swipes and
  * screenshots, and its root says where the window is (placement) and how big the screen is (display).
  */
-struct Placement: Equatable {
-  var x: Double, y: Double, scale: Double
-  static let identity = Placement(x: 0, y: 0, scale: 1)
-  /** Within a point and a percent of none: an app's own rounding, not a window. */
-  var isIdentity: Bool { abs(x) < 1.5 && abs(y) < 1.5 && abs(scale - 1) < 0.01 }
-  func rect(_ r: CGRect) -> CGRect { CGRect(x: x + r.minX * scale, y: y + r.minY * scale, width: r.width * scale, height: r.height * scale) }
-}
 /** The screen in use in points, as its interface is drawn (Screens.swift's activate sets these three). */
 var display = CGSize.zero
 /** Pixels per point of the screen buffer. */
@@ -831,16 +805,6 @@ var lastPlacement: (pid: Int, app: CGRect, placement: Placement?, at: Date)? = n
 /** A window that could not be measured is not measured again for this long (each try costs about a second). */
 let unplacedRetry: TimeInterval = 10
 
-/** A node and everything under it with its frames moved and scaled onto the screen. */
-func placed(_ node: [String: Any], _ p: Placement) -> [String: Any] {
-  var n = node
-  if let f = node["frame"] as? [String: Any], let r = frameOf(["frame": f]) {
-    let m = p.rect(r); n["frame"] = ["x": m.minX, "y": m.minY, "width": m.width, "height": m.height]
-  }
-  if let text = node["AXFrame"] as? String { n["AXFrame"] = NSStringFromRect(p.rect(NSRectFromString(text))) }
-  if let kids = node["children"] as? [[String: Any]] { n["children"] = kids.map { placed($0, p) } }
-  return n
-}
 /** The element at a screen point as its app reports it (in the app's own points), or nil where there is none. */
 @MainActor
 func rawHit(_ simulator: FBSimulator, _ x: Double, _ y: Double) async -> [String: Any]? {
@@ -850,6 +814,7 @@ func rawHit(_ simulator: FBSimulator, _ x: Double, _ y: Double) async -> [String
 }
 /** A hit at a screen point, in screen points: inside a measured window its frames are the app's own, and are placed. */
 func onScreen(_ found: Any, at point: CGPoint) -> Any {
+  if !lastHosted.isEmpty, let one = (found as? [String: Any]) ?? (found as? [[String: Any]])?.first, let there = hostedOnScreen(one) { return found is [Any] ? [there] : there }
   guard let last = lastPlacement, let p = last.placement, !p.isIdentity, p.rect(last.app).insetBy(dx: -1, dy: -1).contains(point) else { return found }
   if let list = found as? [[String: Any]] { return list.map { placed($0, p) } }
   if let one = found as? [String: Any] { return placed(one, p) }
@@ -985,14 +950,6 @@ func onScreen(_ simulator: FBSimulator, _ given: Any) async -> Any {
   return roots
 }
 
-/** Some text in the element or under it, scroll bars aside. */
-func hasText(_ node: [String: Any]) -> Bool {
-  if (node["role"] as? String) == "AXSlider" { return false }
-  for key in ["AXLabel", "AXValue"] {
-    if let text = node[key] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-  }
-  return ((node["children"] as? [[String: Any]]) ?? []).contains(where: hasText)
-}
 /** A web view's empty area: a scroll or web area of 15% of the screen or more with no text under it. */
 func isEmptyWebArea(_ node: [String: Any], screen: CGRect) -> CGRect? {
   guard let role = node["role"] as? String, role == "AXScrollArea" || role == "AXWebArea", let frame = frameOf(node)?.intersection(screen),
@@ -1005,7 +962,7 @@ func isEmptyWebArea(_ node: [String: Any], screen: CGRect) -> CGRect? {
  * own containers) say nothing and are passed in 20-point steps (a line of text is at least 20 points tall).
  */
 @MainActor
-func webScan(_ simulator: FBSimulator, region: CGRect, deadline: Date, appPid: Int) async -> (elements: [[String: Any]], reads: Int, complete: Bool, web: Bool) {
+func webScan(_ simulator: FBSimulator, region: CGRect, deadline: Date, appPid: Int, known: Set<Int>) async -> (elements: [[String: Any]], reads: Int, complete: Bool, web: Bool) {
   var found: [[String: Any]] = [], seen = Set<String>(), covered: [CGRect] = [], reads = 0
   // Any element from another process (the web process) shows the area is a page. 24 reads with none (a map, a
   // game, custom drawing, an empty list): not a page, and the sweep stops.
@@ -1026,10 +983,10 @@ func webScan(_ simulator: FBSimulator, region: CGRect, deadline: Date, appPid: I
       if let inside = covered.first(where: { $0.minX <= x && x <= $0.maxX && $0.minY <= y && y <= $0.maxY }) { y = inside.maxY + 1; continue }
       reads += 1
       let hit = (await rawHit(simulator, x, y)).map { onScreen($0, at: CGPoint(x: x, y: y)) } as? [String: Any]
-      if let pid = intValue(hit?["pid"]), pid != appPid, pid > 0 { foreign = true }
+      if let pid = intValue(hit?["pid"]), !known.contains(pid), pid > 0 { foreign = true }
       guard let node = hit, let frame = frameOf(node), frame.width > 0, frame.height > 0, frame.width * frame.height < area * 0.5 else { y += 20; continue }
       // The app's own elements over the page (a keyboard's bar, a toolbar) are in its tree already: jump past them.
-      let fromApp = intValue(node["pid"]) == appPid
+      let fromApp = intValue(node["pid"]).map(known.contains) ?? false
       let key = "\(node["role"] ?? "")|\(node["AXLabel"] ?? "")|\(node["AXValue"] ?? "")|\(Int(frame.minX)),\(Int(frame.minY)),\(Int(frame.width)),\(Int(frame.height))"
       if !fromApp && seen.insert(key).inserted {
         var element = node
@@ -1050,7 +1007,7 @@ func webScan(_ simulator: FBSimulator, region: CGRect, deadline: Date, appPid: I
     if Date() > deadline || reads >= 600 { return (ordered(), reads, false, true) }
     reads += 1
     let hit = (await rawHit(simulator, point.x, point.y)).map { onScreen($0, at: point) } as? [String: Any]
-    guard let node = hit, let f = frameOf(node), f.width > 0, f.height > 0, f.width * f.height < area * 0.5, intValue(node["pid"]) != appPid else { continue }
+    guard let node = hit, let f = frameOf(node), f.width > 0, f.height > 0, f.width * f.height < area * 0.5, !(intValue(node["pid"]).map(known.contains) ?? false) else { continue }
     let key = "\(node["role"] ?? "")|\(node["AXLabel"] ?? "")|\(node["AXValue"] ?? "")|\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width)),\(Int(f.height))"
     if seen.insert(key).inserted {
       var element = node
@@ -1068,6 +1025,7 @@ func withWebContent(_ simulator: FBSimulator, _ tree: Any) async -> Any {
   guard var roots = tree as? [[String: Any]], let screen = roots.first.flatMap(frameOf), screen.width > 0 else { return tree }
   let start = Date(), deadline = start.addingTimeInterval(webBudget), seedBefore = screenWatcher?.currentSeed()
   let appPid = intValue(roots.first?["pid"]) ?? -1
+  let known = Set(lastHosted.keys).union([appPid])
   var areas = 0, reads = 0, complete = true, cached = false, count = 0, pages = 0
   func fill(_ node: [String: Any]) async -> [String: Any] {
     if let region = isEmptyWebArea(node, screen: screen) {
@@ -1077,7 +1035,7 @@ func withWebContent(_ simulator: FBSimulator, _ tree: Any) async -> Any {
       if let last = lastWebScan, let seed, last.seed == seed, last.region == region {
         elements = last.elements; cached = true
       } else {
-        let scan = await webScan(simulator, region: region, deadline: deadline, appPid: appPid)
+        let scan = await webScan(simulator, region: region, deadline: deadline, appPid: appPid, known: known)
         elements = scan.elements; reads += scan.reads; complete = complete && scan.complete; if scan.web { pages += 1 }
         // Only a whole scan of pixels that did not change while it ran is kept for the next read.
         if let seed, scan.complete, screenWatcher?.currentSeed() == seed { lastWebScan = (seed, region, elements) } else { lastWebScan = nil }
@@ -1171,7 +1129,10 @@ func readFrontmostOnce(_ simulator: FBSimulator, keys: Set<FBAXKeys>, nested: Bo
       }
       lastFrontPid = intValue((tree as? [[String: Any]])?.first?["pid"]) ?? -1
       tree = await onScreen(simulator, tree)
+      if hostedOn && readRemote == nil { tree = await withHostedScreens(simulator, tree, keys: keys) } else { lastHosted = [:] }
       if webScanOn { tree = await withWebContent(simulator, tree) }
+      tree = await withLayers(simulator, tree)
+      (tree, loadingNow) = withLoading(tree, display: display)
       lastTreeSignature = signature(tree)
       return tree
     } catch {
@@ -1339,6 +1300,7 @@ func openTouchConnection(_ slot: ScreenSlot, _ geometry: ScreenGeometry) async t
  */
 @MainActor
 func send(_ event: FBSimulatorHIDEvent) async throws {
+  noteInput()
   guard let aim = inputAim, screens.foldable else {
     try await phoneInput.send(event)
     inputSent = true
@@ -1660,7 +1622,8 @@ func main() async {
           }
           readRemote = remoteOptions(req["remote"]); readProfile = (req["profile"] as? Bool) ?? false; lastReadReport = [:]
           webScanOn = (req["web"] as? Bool) ?? true; webBudget = (req["web_budget_ms"] as? Double).map { $0 / 1000 } ?? 2.5
-          defer { readRemote = nil; readProfile = false; webScanOn = true; webBudget = 2.5 }
+          hostedOn = (req["hosted"] as? Bool) ?? true
+          defer { readRemote = nil; readProfile = false; webScanOn = true; webBudget = 2.5; hostedOn = true }
           let nested = (req["nested"] as? Bool) ?? true
           lastSerializeMs = []
           // reuse: the last read again while the screen's pixels are as they were then (Settle.swift), within max_age_ms.
@@ -1723,10 +1686,11 @@ func main() async {
           let result = try await settleRead(simulator, input: event.map { e in { try await send(e) } },
             firstChangeMs: req["first_change_ms"] as? Double ?? 800, quietMs: req["quiet_ms"] as? Double ?? 150, startMs: req["start_ms"] as? Double ?? 50,
             guardMs: req["guard_ms"] as? Double ?? 35, timeoutMs: req["timeout_ms"] as? Double ?? 4000, keys: (req["lean"] as? Bool) == true ? leanKeys : outputKeys,
-            fromKept: (req["baseline"] as? String) == "kept", traced: (req["trace"] as? Bool) == true, wholeStill: (req["whole_still"] as? Bool) == true)
+            fromKept: (req["baseline"] as? String) == "kept", traced: (req["trace"] as? Bool) == true, wholeStill: (req["whole_still"] as? Bool) == true, loadingToo: (req["loading_too"] as? Bool) == true)
           for (key, value) in result { answer[key] = value }
           if (req["trace"] as? Bool) == true { answer["read_phases"] = readPhases }
           if let scan = lastReadReport["web_scan"] { answer["web_scan"] = scan }
+          if let hosted = lastReadReport["hosted"] { answer["hosted"] = hosted; answer["hosted_ms"] = lastReadReport["hosted_ms"] }
         case "tap_settle_describe":
           // One call for an act: the tap, the wait until the screen stops changing, then the new tree.
           let x = coordinate(req, "x", "nx", along: display.width), y = coordinate(req, "y", "ny", along: display.height)

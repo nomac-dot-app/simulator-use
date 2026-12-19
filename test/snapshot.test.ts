@@ -291,3 +291,55 @@ test("iPad Settings: the sidebar beside the page is one screen, nothing in front
   // The page's rows are in Apple's tree twice, in two orders: listed once each.
   for (const row of ["About", "Keyboard", "Fonts", "Language & Region"]) assert.equal(out.split("\n").filter((l) => l.startsWith(`button "${row}"`)).length, 1, row);
 });
+
+// iOS 27.2, the engine's own reads (December 19, 2026): what its hit tests said of each sheet is on its dimming view.
+test("a half sheet, a popover and a sheet that must be answered are in front whatever their size; the screen behind is not listed", () => {
+  const half = snapshot(fixture("ios27-half-sheet"));
+  // What the sheet leaves in sight above it is there for a wait, and what it lies over is not.
+  assert.ok(half.behind?.some((e) => e.label === "Last: nothing") && half.behind.some((e) => e.label === "Rename it"));
+  assert.equal(half.behind?.some((e) => e.label === "Show tip" || e.label === "Locked sheet"), false);
+  assert.equal(half.modal, "screen");
+  assert.deepEqual(half.elements.map((e) => e.label), ["Half open", "Shut half"]);
+  const tip = snapshot(fixture("ios27-popover"));
+  assert.equal(tip.modal, "screen");
+  assert.deepEqual(tip.elements.map((e) => e.label), ["The tip itself"]);
+  assert.deepEqual(snapshot(fixture("ios27-locked-sheet")).elements.map((e) => e.label), ["Must be answered", "Answer it"]);
+});
+
+test("a sheet that leaves the screen behind it usable is listed with it, without what lies under the sheet", () => {
+  const snap = snapshot(fixture("ios27-sheet-beside"));
+  assert.equal(snap.modal, undefined);
+  const labels = snap.elements.map((e) => e.label);
+  for (const there of ["Last: nothing", "Leave draft", "Half sheet", "Stays beside", "Shut beside"]) assert.ok(labels.includes(there), there);
+  for (const under of ["Locked sheet", "Sheet beside"]) assert.ok(!labels.includes(under), under);
+});
+
+test("a screen another process draws in the app is the one in front, with its own elements at their place on the screen", () => {
+  const snap = snapshot(fixture("ios27-share-sheet"));
+  assert.equal(snap.app, "A11");
+  assert.equal(snap.modal, "screen");
+  assert.match(render(snap), /^button "Copy" #actionGroupCell @70,798$/m);
+  assert.doesNotMatch(render(snap), /Pick a contact/);
+});
+
+test("something loading says so, and its value 1 is not shown as one", () => {
+  assert.match(look("ios27-loading"), /^progress "Signing in" loading @201,451$/m);
+  const follow = [{ role: "AXApplication", AXLabel: "Demo", enabled: true, frame: { x: 0, y: 0, width: 402, height: 874 }, children: [{ role: "AXButton", AXValue: "1", loading: true, enabled: true, frame: { x: 16, y: 671, width: 370, height: 52 } }] }];
+  assert.match(render(snapshot(follow)), /^button loading @201,697$/m);
+});
+
+test("a menu in a list row is tapped on the part of the row that opens it", () => {
+  // SwiftUI's Menu("Options") in a List: the row has the name, and a tap on its middle did nothing.
+  const out = look("ios27-sheet-beside");
+  assert.match(out, /^popup "Options" @66,246$/m);
+  assert.doesNotMatch(out, /^button @66,246$/m);
+});
+
+test("a part the app keeps after the shown one, not on the glass, is neither in front nor listed", () => {
+  // Sauce Labs' demo app: its catalogue is shown, its empty cart's view comes later in the tree.
+  const snap = snapshot(fixture("ios27-hidden-part"));
+  assert.equal(snap.modal, undefined);
+  const labels = snap.elements.map((e) => e.label);
+  assert.ok(labels.includes("Sauce Labs Backpack - Black"));
+  assert.ok(!labels.includes("No Items") && !labels.includes("Go Shopping"));
+});

@@ -109,6 +109,23 @@ async function send(udid: string, input: Input): Promise<void> {
   else await gesture(udid, input.gesture);
 }
 
+export type Settled = {
+  snap: Snapshot;
+  settled: boolean;
+  /** With the engine: whether the screen changed at all in the time given. */
+  changed?: boolean;
+  /** Small parts of the screen that were still moving as it was read (a control easing out). */
+  animating?: Frame[];
+  /** When what the input started began to move (or the input ended, when later), by this process's clock. */
+  began?: number;
+  /** The largest change, as a share of the screen: a transition, or a highlight. */
+  share?: number;
+  /** Something that came with the last input says it is loading (a spinner). */
+  loading?: boolean;
+  /** iOS's own screens that the last input started and that have shown nothing yet (a picker, a share sheet). */
+  starting?: string[];
+};
+
 export type SettleOptions = {
   /** How long to wait for the first change (default 0.8 s; 0: the screen is taken as changing already). */
   firstChangeMs?: number;
@@ -124,6 +141,8 @@ export type SettleOptions = {
   startMs?: number;
   /** Every change counts, a small one too (a launch: its first frames are small, an icon growing). */
   wholeStill?: boolean;
+  /** A screen that is still but for something loading is an answer, not one to wait out. */
+  loadingToo?: boolean;
 };
 
 /**
@@ -135,7 +154,7 @@ export type SettleOptions = {
  * that is kept only if the screen held still through it. A newly opened app's shell is read again until its contents
  * arrive (up to 2.5 s).
  */
-export async function settle(udid: string, fromApp?: string, input?: Input, options: SettleOptions = {}): Promise<{ snap: Snapshot; settled: boolean; changed?: boolean; animating?: Frame[] }> {
+export async function settle(udid: string, fromApp?: string, input?: Input, options: SettleOptions = {}): Promise<Settled> {
   const started = Date.now();
   const request = input && engineInput(input);
   let sent = false;
@@ -154,6 +173,7 @@ export async function settle(udid: string, fromApp?: string, input?: Input, opti
         timeout_ms: options.timeoutMs ?? SETTLE_TIMEOUT_MS,
         ...(options.baseline ? { baseline: options.baseline } : {}),
         ...(options.wholeStill ? { whole_still: true } : {}),
+        ...(options.loadingToo ? { loading_too: true } : {}),
         ...(noWebScan ? { web: false } : {}),
         ...(setting("DEBUG") === "trace" ? { trace: true } : {}),
       },
@@ -180,7 +200,11 @@ export async function settle(udid: string, fromApp?: string, input?: Input, opti
       // changed false: the engine watched the screen and nothing on it changed in the time given. animating: small
       // parts of it that were still moving as it was read (a control easing out), each [x, y, width, height].
       const animating = Array.isArray(answer.animating) ? (answer.animating as number[][]).map(([x, y, width, height]) => ({ x: x!, y: y!, width: width!, height: height! })) : undefined;
-      return { snap, settled: answer.settled !== false, ...(answer.watched === true ? { changed: answer.changed !== false } : {}), ...(animating?.length ? { animating } : {}) };
+      return {
+        snap, settled: answer.settled !== false, ...(answer.watched === true ? { changed: answer.changed !== false } : {}), ...(animating?.length ? { animating } : {}),
+        began: started + Math.max(0, Number(answer.first_change_ms ?? 0), Number(answer.input_ms ?? 0)), share: Number(answer.changed_share ?? 0),
+        ...(answer.loading ? { loading: true } : {}), ...(Array.isArray(answer.starting) && answer.starting.length ? { starting: answer.starting as string[] } : {}),
+      };
     }
     // A foldable's engine refused it: the screen in use changed (a fold). Never sent another way.
     const refused = screenRefusal(answer);

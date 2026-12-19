@@ -22,3 +22,16 @@ test("the engine turns a screen's buffer, touches and boxes as the guest draws i
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the engine tells a layer in front from one beside, what is loading, and where another process's screen lies", { skip: !swiftc && "no swiftc here" }, () => {
+  const engine = fileURLToPath(new URL("../native/engine/", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "su-layers-"));
+  try {
+    execFileSync("xcrun", ["swiftc", "-swift-version", "5", "-o", join(dir, "layers-test"), join(engine, "Tree.swift"), join(engine, "Layers.swift"), join(engine, "test/layers/main.swift")], { stdio: "pipe" });
+    const out = spawnSync(join(dir, "layers-test"), [fileURLToPath(new URL("fixtures", import.meta.url))], { encoding: "utf8" });
+    assert.equal(out.status, 0, out.stdout + out.stderr);
+    assert.match(out.stdout, /all checks passed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

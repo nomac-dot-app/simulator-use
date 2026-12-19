@@ -29,6 +29,17 @@ export type AxNode = {
   placement?: { x: number; y: number; scale: number } | "unknown";
   /** On the app's root, beside placement: the whole screen in points (the app's root is its window). */
   display?: { width: number; height: number };
+  /**
+   * On a dimming view (the view iOS lays over the screen behind a sheet or a popover), from the engine's hit tests: whether
+   * a touch beside what was presented reaches nothing of the screen behind it.
+   */
+  covers?: boolean;
+  /** Set by simulator-use's engine on a large part that another, which comes before it in the tree, is drawn over. */
+  behind?: boolean;
+  /** From the engine: an activity indicator that spins, or a control showing one. */
+  loading?: boolean;
+  /** From the engine: the root of a screen another process shows inside this app (a share sheet, a picker), that process's name. */
+  hosted_by?: string;
 };
 
 /** One element the agent can see, with the point to tap it. */
@@ -62,6 +73,11 @@ export type Snapshot = {
   unreadable: Frame[];
   /** A sheet, cover or alert in front: what is listed is only what it shows. */
   modal?: "alert" | "screen";
+  /**
+   * What is in sight beside a sheet, a popover or the share sheet that takes every touch: not listed, as none of it can be
+   * tapped, and still there for a step that waits for it.
+   */
+  behind?: Element[];
   /** The app's area: the whole screen, or its window. */
   screen: Frame;
   /** An app in a window (an iPhone app on an iPad): how much it is scaled, or "unknown" when its place was not found. */
@@ -110,6 +126,7 @@ const CONTAINERS = new Set(["", "AXGroup", "AXApplication", "AXScrollArea", "AXW
 
 function kindOf(node: AxNode, inTabGroup: boolean): string | null {
   const role = node.role ?? "";
+  if (role === "AXGenericElement" && node.loading) return "progress";
   if (role === "AXButton" && node.role_description === "back button") return "back";
   if (role === "AXTextField" && node.subrole === "AXSecureTextField") return "securefield";
   // A web page's checkbox comes as a switch too (WebKit on iOS): call it what the page has.
@@ -206,11 +223,71 @@ function covers(front: AxNode, back: AxNode): boolean {
  * presented sheet or full-screen cover is a later sibling of the screen it covers, near the top of the tree:
  * at the first place the tree splits into readable parts, a later part that covers most of the screen and has
  * something to tap or a navigation bar is in front. A later part that is small (a tab bar, a toast) is not.
+ *
+ * What UIKit laid a dimming view behind is in front whatever its size: a half sheet, a popover, the share sheet
+ * (coveringLayer). A sheet that leaves the screen behind it usable is listed with it.
  */
-function frontLayer(roots: AxNode[], screen: Frame): { nodes: AxNode[]; modal?: "alert" | "screen" } {
+function frontLayer(roots: AxNode[], screen: Frame): { nodes: AxNode[]; modal?: "alert" | "screen"; layer?: true } {
   let alert: AxNode | undefined;
   for (const n of walkAll(roots)) if (n.role === "AXSheet" && readable(n)) alert = n;
   if (alert) return { nodes: [alert], modal: "alert" };
+  const layer = coveringLayer(roots);
+  if (!layer) return coveringPart(roots, screen);
+  // A full-screen cover may lie over the sheet.
+  const over = coveringPart(layer, screen);
+  return over.modal ? over : { nodes: layer, modal: "screen", layer: true };
+}
+
+/**
+ * What was presented last over a dimming view that takes every touch beside it, with what came after it (its later
+ * siblings, and its ancestors'). The engine says which do (AxNode.covers: a sheet that leaves the screen behind it usable
+ * has one that does not); UIKit's own "dismiss popup" region does by what it is for.
+ */
+function coveringLayer(roots: AxNode[]): AxNode[] | undefined {
+  let found: AxNode[] | undefined, behind = false;
+  const walk = (nodes: AxNode[], after: AxNode[]) => nodes.forEach((n, i) => {
+    const later = nodes.slice(i + 1);
+    // With nothing before it there is nothing it covers (a screen's own container has such a view first).
+    if ((n.covers ?? (behind && n.AXUniqueId === "PopoverDismissRegion")) && later.some(readable)) found = [...later, ...after];
+    behind ||= readableOwn(n);
+    walk(n.children ?? [], [...later, ...after]);
+  });
+  walk(roots, []);
+  return found;
+}
+
+/**
+ * Where a sheet lies that leaves the screen behind it usable (its dimming view lets touches through): what is under it is
+ * not in sight, and what is in it is.
+ */
+function sheetsBeside(nodes: AxNode[]): { box: Frame; holds: Set<AxNode> }[] {
+  const out: { box: Frame; holds: Set<AxNode> }[] = [];
+  for (const parent of walkAll(nodes)) {
+    const children = parent.children ?? [];
+    children.forEach((n, i) => {
+      const sheet = n.covers === false ? children.slice(i + 1).filter(readable) : [];
+      for (const part of sheet) { const frame = box(part); if (frame) out.push({ box: frame, holds: new Set(walkAll(sheet)) }); }
+    });
+  }
+  return out;
+}
+
+/** What is named on the screen a presented layer lies over, where the layer leaves it in sight. */
+function besideLayer(roots: AxNode[], layer: AxNode[], screen: Frame): Element[] {
+  const own = new Set(walkAll(layer));
+  // A sheet's part has its card's frame; one as large as the screen lies over only what it shows.
+  const boxes = layer.filter(readable).map((part) => (part.frame && area(part.frame) < area(screen) * 0.9 ? part.frame : contentBox(part))).filter((f) => f !== undefined);
+  return [...walkAll(roots)].flatMap((n) => {
+    if (own.has(n) || !readableOwn(n) || !n.frame || !area(n.frame)) return [];
+    const at = center(n.frame);
+    if (!inside(at, screen) || boxes.some((b) => inside(at, b))) return [];
+    const label = wordsOf(n), id = text(n.AXUniqueId), value = text(n.AXValue);
+    return [{ kind: kindOf(n, false) ?? "text", ...(label ? { label } : {}), ...(id ? { id } : {}), ...(value && value !== label ? { value } : {}), x: Math.round(at.x), y: Math.round(at.y), frame: n.frame }];
+  });
+}
+
+/** The later part of the tree that covers the screen before it by its size, or all of it when none does. */
+function coveringPart(roots: AxNode[], screen: Frame): { nodes: AxNode[]; modal?: "screen" } {
   let level = roots;
   for (let depth = 0; depth < 40; depth++) {
     const parts = level.filter(readable);
@@ -218,6 +295,8 @@ function frontLayer(roots: AxNode[], screen: Frame): { nodes: AxNode[]; modal?: 
       for (let i = parts.length - 1; i > 0; i--) {
         const part = parts[i]!;
         const frame = box(part);
+        // Its dimming view lets touches through: what is behind it is usable too.
+        if ([...walkAll([part])].some((n) => n.covers === false)) continue;
         const large = frame && area(frame) >= area(screen) * 0.5;
         const actionable = [...walkAll([part])].some((n) => isNavBar(n) || CONTROLS.has(kindOf(n, false) ?? ""));
         // Something must be behind it: on an iPad the tab bar is its own part before the screen, and a screen
@@ -256,20 +335,21 @@ function keyboardFrame(nodes: AxNode[], screen: Frame, windowed = false): Frame 
   return found;
 }
 
-/** A switch row's unnamed twin is its knob: tapping the row's middle doesn't toggle it, tapping the knob does. */
-function knob(owner: Element, point: { x: number; y: number }): true {
-  if (owner.kind === "switch") {
-    owner.x = point.x;
-    owner.y = point.y;
-  }
+/** The part of a control that takes its touches: where it is tapped. */
+function aim(owner: Element, point: { x: number; y: number }): true {
+  owner.x = point.x;
+  owner.y = point.y;
   return true;
 }
+/** A switch row's unnamed twin is its knob: tapping the row's middle doesn't toggle it, tapping the knob does. */
+const knob = (owner: Element, point: { x: number; y: number }): true => (owner.kind === "switch" ? aim(owner, point) : true);
 
 function stateOf(kind: string, node: AxNode): string | undefined {
   const value = text(node.AXValue);
   const parts: string[] = [];
   if (kind === "switch" || kind === "checkbox") parts.push(value === "1" ? "on" : "off");
   if ((kind === "tab" || kind === "segment" || kind === "radio") && value === "1") parts.push("selected");
+  if (node.loading) parts.push("loading");
   if (node.enabled === false) parts.push("disabled");
   return parts.length ? parts.join(" ") : undefined;
 }
@@ -291,8 +371,15 @@ function appName(app: AxNode, roots: AxNode[], modal?: string): string {
   return name ? `${name} · system screen` : "Home screen";
 }
 
+/** The tree without what the engine found behind another part of it (AxNode.behind): it is not on the glass. */
+function inSight(node: AxNode): AxNode {
+  const children = node.children;
+  if (!children?.some((c) => c.behind || c.children?.length)) return node;
+  return { ...node, children: children.filter((c) => !c.behind).map(inSight) };
+}
+
 export function snapshot(tree: AxNode | AxNode[]): Snapshot {
-  const roots = Array.isArray(tree) ? tree : [tree];
+  const roots = (Array.isArray(tree) ? tree : [tree]).map(inSight);
   const app = roots.find((n) => n.role === "AXApplication") ?? roots[0] ?? {};
   const screen = app.frame ?? { x: 0, y: 0, width: 0, height: 0 };
   const front = frontLayer(roots, screen);
@@ -311,6 +398,7 @@ export function snapshot(tree: AxNode | AxNode[]): Snapshot {
     ...(app.display ? { display: app.display } : {}),
   };
   const nodes = front.nodes;
+  if (front.layer) result.behind = besideLayer(roots, nodes, screen);
 
   // Content scrolls under the navigation bar and the tab bar: a tap there hits the bar, not the content.
   // With navigation inside navigation (UIKit in SwiftUI), the innermost bar is the lowest.
@@ -353,6 +441,7 @@ export function snapshot(tree: AxNode | AxNode[]): Snapshot {
   };
 
   const listed = new Set<string>();
+  const beside = sheetsBeside(nodes);
   const walk = (node: AxNode, owner: Element | null, inBar: boolean, inTabGroup: boolean, parentLabel: string) => {
     if (isKeyboard(node)) return;
     const nowInBar = inBar || barFrames.has(node.frame);
@@ -386,13 +475,15 @@ export function snapshot(tree: AxNode | AxNode[]): Snapshot {
         return;
       }
       if (keyboard && (!shown || inside(center(node.frame), keyboard))) return;
+      if (point && beside.some((s) => inside(point, s.box) && !s.holds.has(node))) return;
       const covered = point && !onBar && tabBar && inside(point, tabBar);
       if (!shown || covered) {
         if (label || id) hide(node.frame, label, id);
         return;
       }
       let value = tidy(text(node.AXValue));
-      if (kind === "switch" || kind === "checkbox" || kind === "tab" || kind === "segment" || kind === "radio") value = "";
+      // Something loading has "1" for its value: its state says it.
+      if (kind === "switch" || kind === "checkbox" || kind === "tab" || kind === "segment" || kind === "radio" || node.loading) value = "";
       // A field with no label shows its placeholder or its text as the value; name it by that.
       const name = label || (FIELDS.has(kind) || VALUE_NAMED.has(kind) ? value : "");
       if (name === value) value = "";
@@ -403,6 +494,8 @@ export function snapshot(tree: AxNode | AxNode[]): Snapshot {
         // Inside a control: its own text and icons repeat its label; an unnamed twin (a switch's knob) adds nothing.
         (owner !== null && !CONTROLS.has(kind) && (!name || Boolean(owner.label?.includes(name)))) ||
         (owner !== null && kind === owner.kind && !name && knob(owner, point!)) ||
+        // A menu's button in a list row (SwiftUI's Menu): the row has its name, and only the unnamed button in it opens it.
+        (owner !== null && (owner.kind === "popup" || owner.kind === "menu") && kind === "button" && !name && !id && aim(owner, point!)) ||
         // A control nested in its twin (an iPad tab inside a tab of the same name) is the same control.
         (owner !== null && kind === owner.kind && name === owner.label) ||
         // An alert's title repeats as its first text.
