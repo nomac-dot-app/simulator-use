@@ -11,17 +11,20 @@ import { deviceDir, deviceEnv, deviceTimeZone } from "./state.ts";
 
 const simctl = (args: string[], timeoutMs = 60_000) => run("xcrun", ["simctl", ...args], { timeoutMs });
 
-/** The value of a key in `simctl appinfo`'s old-style plist output. */
+/**
+ * The value of a key in `simctl appinfo`'s old-style plist output, as written: simctl escapes every letter outside ASCII
+ * (Café as Caf\U00e9, an emoji as two). A path left escaped names no file, so an app whose .app has such a letter in its
+ * name was launched twice, 30 s in all, and never known to be in front (Home Assistant Δ, December 19, 2026).
+ */
 export function plistValue(text: string, key: string): string | undefined {
   const match = new RegExp(`\\b${key} = "?([^";\\n]+)"?;`).exec(text);
-  return match?.[1]?.trim();
+  return match?.[1]?.trim().replace(/\\U([0-9a-f]{4})/gi, (_, unit: string) => String.fromCharCode(parseInt(unit, 16)));
 }
 
 export async function appInfo(udid: string, bundleId: string): Promise<{ executable?: string; name?: string } | undefined> {
   try {
     const { stdout } = await simctl(["appinfo", udid, bundleId], 15_000);
     if (!stdout.includes("CFBundleIdentifier")) return undefined;
-    // simctl escapes non-ASCII names (Café as Caf\U00e9): the app's own Info.plist has them as written.
     const path = plistValue(stdout, "Path");
     const fromPlist = async (key: string) =>
       path ? (await run("plutil", ["-extract", key, "raw", join(path, "Info.plist")], { timeoutMs: 10_000 }).catch(() => undefined))?.stdout.trim() || undefined : undefined;

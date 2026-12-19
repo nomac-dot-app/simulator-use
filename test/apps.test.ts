@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { parseArgs } from "../src/cli.ts";
-import { freshFile, install, pasteHelper, plistValue, sendPush, setPasteboard } from "../src/engine/apps.ts";
+import { appInfo, freshFile, install, pasteHelper, plistValue, sendPush, setPasteboard } from "../src/engine/apps.ts";
 import { cleanConsole, crashReports, parseSystemLog, summarizeIps } from "../src/engine/logs.ts";
 import { appControl, openUrl, pushJson } from "../src/tools/app-control.ts";
 import { parseSince } from "../src/tools/app-logs.ts";
@@ -99,6 +99,27 @@ test("simctl appinfo's plist reads by key", () => {
   assert.equal(plistValue(info, "CFBundleExecutable"), "Demo");
   assert.equal(plistValue(info, "CFBundleIdentifier"), "dev.simtap.demo");
   assert.equal(plistValue(info, "CFBundleVersion"), undefined);
+});
+
+// As simctl 27.2 printed Home Assistant's app, "Home Assistant Δ.app" (December 19, 2026): every letter outside ASCII escaped,
+// in the path too. The path kept its escape, so the app's own name was not read and the app never counted as in front.
+test("an app whose .app has a letter outside ASCII in its name is known by its name as written", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "simuse-appinfo-")), bin = join(dir, "bin"), app = join(dir, "Home Assistant Δ 🏠.app"), path = process.env.PATH;
+  mkdirSync(bin); mkdirSync(app);
+  const escaped = app.replace(/[^\x00-\x7f]/g, (unit) => `\\U${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  assert.match(escaped, /Home Assistant \\U0394 \\Ud83c\\Udfe0\.app$/);
+  writeFileSync(join(dir, "answer"), `{\n    CFBundleDisplayName = "Home Assistant \\U0394";\n    CFBundleExecutable = "Home Assistant \\U0394";\n    CFBundleIdentifier = "io.example.home";\n    Path = "${escaped}";\n}\n`);
+  writeFileSync(join(bin, "xcrun"), `#!/bin/sh\ncat "${join(dir, "answer")}"\n`, { mode: 0o755 });
+  // plutil's answer for the plist of that very folder, and a failure for any other path.
+  writeFileSync(join(bin, "plutil"), `#!/bin/sh\n[ -d "$(dirname "$4")" ] || exit 1\ncase "$2" in CFBundleDisplayName) echo "Home Assistant Δ";; CFBundleExecutable) echo "Home Assistant Δ";; *) exit 1;; esac\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    assert.deepEqual(await appInfo("UDID", "io.example.home"), { executable: "Home Assistant Δ", name: "Home Assistant Δ" });
+    // With no plist to read, simctl's own words are taken back to the name as written.
+    assert.equal(plistValue('CFBundleName = "Caf\\U00e9";', "CFBundleName"), "Café");
+  } finally {
+    process.env.PATH = path;
+  }
 });
 
 test("the CLI reads app_control the way people type it", () => {
