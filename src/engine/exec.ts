@@ -28,11 +28,12 @@ export function run(file: string, args: string[], options: { timeoutMs?: number;
 /**
  * Whether a pid still belongs to the process we started: a pid file can outlive its process (the Simulator shut
  * down, the Mac restarted), and the number may by then belong to something else that must not be signalled.
+ * ps in a UTF-8 locale whatever ours is: without one (launchd, a bare ssh) it prints an accented letter as TM-CM-)st.
  */
 export async function isOurs(pid: number, pattern: RegExp): Promise<boolean> {
   if (!pid) return false;
   try {
-    const { stdout } = await run("ps", ["-o", "command=", "-p", String(pid)], { timeoutMs: 5_000 });
+    const { stdout } = await run("ps", ["-o", "command=", "-p", String(pid)], { timeoutMs: 5_000, env: { ...process.env, LC_ALL: "en_US.UTF-8" } });
     return pattern.test(stdout);
   } catch {
     return false;

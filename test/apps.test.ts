@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { test } from "node:test";
 
 import { parseArgs } from "../src/cli.ts";
 import { appInfo, appPids, freshFile, install, pasteHelper, plistValue, sendPush, setPasteboard, ownLines } from "../src/engine/apps.ts";
+import { isOurs } from "../src/engine/exec.ts";
 import { cleanConsole, crashReports, parseSystemLog, summarizeIps } from "../src/engine/logs.ts";
 import { appControl, openUrl, pushJson } from "../src/tools/app-control.ts";
 import { parseSince } from "../src/tools/app-logs.ts";
@@ -334,4 +336,20 @@ test("the system log is asked for an accented app's lines in both spellings: Xco
     assert.equal(ownLines(name, "test.nomac.accent"), `(process == "${composed}" OR process == "${decomposed}") AND ((sender == "${composed}" OR sender == "${decomposed}") OR subsystem BEGINSWITH "test.nomac.accent")`);
   }
   assert.equal(ownLines("My Test App", "test.nomac.spaces"), 'process == "My Test App" AND (sender == "My Test App" OR subsystem BEGINSWITH "test.nomac.spaces")');
+});
+
+test("an accented app's log stream is known as ours without a UTF-8 locale too, so a launch keeps it", { skip: process.platform !== "darwin" && "macOS's ps" }, async () => {
+  const kept = { LANG: process.env.LANG, LC_ALL: process.env.LC_ALL, LC_CTYPE: process.env.LC_CTYPE };
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)", "simctl", "spawn", "log stream", ownLines("Tést Δ", "test.nomac.accent")], { stdio: "ignore" });
+  try {
+    for (const locale of ["C", "en_US.UTF-8", undefined]) {
+      for (const name of Object.keys(kept)) delete process.env[name];
+      if (locale) process.env.LC_ALL = locale;
+      assert.equal(await isOurs(child.pid!, /log stream .*process == "Tést Δ"/), true, `locale ${locale ?? "none"}`);
+      assert.equal(await isOurs(child.pid!, /log stream .*process == "Test"/), false);
+    }
+  } finally {
+    child.kill();
+    for (const [name, value] of Object.entries(kept)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
 });
