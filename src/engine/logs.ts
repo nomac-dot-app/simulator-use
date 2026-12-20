@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { askHost, hostOffers } from "../host.ts";
-import { ownLines } from "./apps.ts";
+import { named, ownLines } from "./apps.ts";
 import { run } from "./exec.ts";
 import { stateDir } from "./state.ts";
 
@@ -35,7 +35,7 @@ export function parseSystemLog(output: string, appSubsystem?: string): LogLine[]
  * by default only what the app itself logged is read, and faults from anywhere; `everything` reads it all.
  */
 export async function systemLog(udid: string, executable: string, seconds: number, bundleId: string, everything = false): Promise<LogLine[]> {
-  const predicate = everything ? `process == "${executable.replace(/"/g, "")}"` : ownLines(executable, bundleId);
+  const predicate = everything ? named("process", executable) : ownLines(executable, bundleId);
   const { stdout } = await run("xcrun", ["simctl", "spawn", udid, "log", "show", "--style", "compact", "--info", "--last", `${Math.max(1, Math.ceil(seconds))}s`, "--predicate", predicate], {
     timeoutMs: 12_000,
   });

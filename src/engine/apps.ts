@@ -268,8 +268,16 @@ export async function streamFile(udid: string, bundleId: string): Promise<string
  * reaches those, and a crash is in the crash report and the print output.
  */
 export function ownLines(executable: string, bundleId: string): string {
-  const name = executable.replace(/"/g, "");
-  return `process == "${name}" AND (sender == "${name}" OR subsystem BEGINSWITH "${bundleId.replace(/"/g, "")}")`;
+  return `${named("process", executable)} AND (${named("sender", executable)} OR subsystem BEGINSWITH "${bundleId.replace(/"/g, "")}")`;
+}
+
+/**
+ * A field of the system log that is this name, with its accented letters as one character or as letter and accent: the
+ * log compares them letter for letter, Xcode writes a product's name the second way and appInfo gives the first.
+ */
+export function named(field: "process" | "sender", name: string): string {
+  const forms = [...new Set([name.normalize("NFC"), name.normalize("NFD")])].map((form) => `${field} == "${form.replace(/"/g, "")}"`);
+  return forms.length > 1 ? `(${forms.join(" OR ")})` : forms[0]!;
 }
 
 /**
@@ -308,8 +316,8 @@ async function streamAlive(file: string, executable: string): Promise<boolean> {
   } catch {
     return false;
   }
-  const name = executable.replace(/"/g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return isOurs(Number(readFileSync(pidFile, "utf8")), new RegExp(`simctl spawn .* log stream .*process == "${name}"`));
+  const own = named("process", executable).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return isOurs(Number(readFileSync(pidFile, "utf8")), new RegExp(`simctl spawn .* log stream .*${own}`));
 }
 
 export async function stopLogStream(udid: string, bundleId: string): Promise<void> {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { parseArgs } from "../src/cli.ts";
-import { appInfo, appPids, freshFile, install, pasteHelper, plistValue, sendPush, setPasteboard } from "../src/engine/apps.ts";
+import { appInfo, appPids, freshFile, install, pasteHelper, plistValue, sendPush, setPasteboard, ownLines } from "../src/engine/apps.ts";
 import { cleanConsole, crashReports, parseSystemLog, summarizeIps } from "../src/engine/logs.ts";
 import { appControl, openUrl, pushJson } from "../src/tools/app-control.ts";
 import { parseSince } from "../src/tools/app-logs.ts";
@@ -326,4 +326,12 @@ test("a link opens through the engine's input; a shared host never puts it in si
       else process.env[key] = value;
     }
   }
+});
+
+test("the system log is asked for an accented app's lines in both spellings: Xcode writes the product's name decomposed, and the log compares letter for letter", () => {
+  const composed = "Tést Δ".normalize("NFC"), decomposed = "Tést Δ".normalize("NFD");
+  for (const name of [composed, decomposed]) {
+    assert.equal(ownLines(name, "test.nomac.accent"), `(process == "${composed}" OR process == "${decomposed}") AND ((sender == "${composed}" OR sender == "${decomposed}") OR subsystem BEGINSWITH "test.nomac.accent")`);
+  }
+  assert.equal(ownLines("My Test App", "test.nomac.spaces"), 'process == "My Test App" AND (sender == "My Test App" OR subsystem BEGINSWITH "test.nomac.spaces")');
 });
