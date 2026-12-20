@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -124,6 +124,25 @@ test("an app whose .app has a letter outside ASCII in its name is known by its n
     assert.deepEqual(await appInfo("UDID", "io.example.home"), { executable: "Caf\u00e9 Δ", name: "Home Assistant Δ" });
     // With no plist to read, simctl's own words are taken back to the name as written.
     assert.equal(plistValue('CFBundleName = "Caf\\U00e9";', "CFBundleName"), "Café");
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
+test("an app is known by its name in each of its languages", { skip: process.platform !== "darwin" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "simuse-names-")), bin = join(dir, "bin"), app = join(dir, "Local.app"), path = process.env.PATH;
+  for (const folder of [bin, app, join(app, "en.lproj"), join(app, "fr.lproj"), join(app, "de.lproj")]) mkdirSync(folder);
+  writeFileSync(join(app, "Info.plist"), '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleDisplayName</key><string>Local</string><key>CFBundleExecutable</key><string>Local</string></dict></plist>');
+  writeFileSync(join(app, "en.lproj/InfoPlist.strings"), '"CFBundleDisplayName" = "Nearby";\n');
+  writeFileSync(join(app, "fr.lproj/InfoPlist.strings"), '"CFBundleName" = "Près d\u2019ici";\n');
+  writeFileSync(join(app, "de.lproj/InfoPlist.strings"), '"NSCameraUsageDescription" = "Kamera";\n');
+  writeFileSync(join(bin, "xcrun"), `#!/bin/sh\ncat <<'X'\n{\n    CFBundleDisplayName = Nearby;\n    CFBundleIdentifier = "io.example.local";\n    Path = "${app}";\n}\nX\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    assert.deepEqual(await appInfo("UDID", "io.example.local"), { executable: "Local", name: "Local", names: ["Nearby", "Près d\u2019ici"] });
+    // An app with one name has none beside it.
+    for (const lang of ["en", "fr"]) rmSync(join(app, `${lang}.lproj`), { recursive: true });
+    assert.deepEqual(await appInfo("UDID", "io.example.local"), { executable: "Local", name: "Local" });
   } finally {
     process.env.PATH = path;
   }

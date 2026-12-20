@@ -32,10 +32,12 @@ export async function launchAndLook(device: Device, bundleId: string, args: stri
   if (info.executable) await startLogStream(device.udid, bundleId, info.executable);
   let running = await launch(device.udid, bundleId, args, info.executable);
   await setCurrentApp(device.udid, { bundleId, executable: info.executable, launchedAt: started });
-  const name = info.name ?? info.executable ?? bundleId;
+  // What the app is called: its own name, or the one iOS shows in the phone's language once it is in front.
+  let name = info.name ?? info.executable ?? bundleId;
+  const names = new Set([name, ...(info.names ?? [])]);
   // In front: the app itself, or the app under one of iOS's prompts ("Name · system alert"). Not "Name · system
   // screen": that is iOS still animating the launch, the app's card behind it (Xcode 27 VM, October 19).
-  const front = (app: string) => app === name || app === `${name} · system alert`;
+  const front = (app: string) => names.has(app.replace(/ · system alert$/, ""));
   const withArgs = args.length ? ` with ${args.length} argument${args.length === 1 ? "" : "s"}` : "";
   const launched = () => `Launched ${name}${withArgs} in ${((Date.now() - started) / 1000).toFixed(1)} s`;
   const watched = await hasEngine(device.udid);
@@ -73,6 +75,7 @@ export async function launchAndLook(device: Device, bundleId: string, args: stri
       if (!front(snap.app) && running.ended()) throw quit();
       again = " (launched twice: it was not in front after the first)";
     }
+    if (front(snap.app)) name = snap.app.replace(/ · system alert$/, "");
     // In front is not finished: right after launch a SwiftUI stepper's buttons joined the tree a read later.
     // With the engine: the screen is read again only if it changes in the next moment, and then once it is still.
     for (let i = 0; i < 3 && front(snap.app) && !(still && snap.elements.length + snap.tabs.length > 0); i++) {

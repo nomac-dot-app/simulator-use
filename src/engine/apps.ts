@@ -21,7 +21,20 @@ export function plistValue(text: string, key: string): string | undefined {
   return match?.[1]?.trim().replace(/\\U([0-9a-f]{4})/gi, (_, unit: string) => String.fromCharCode(parseInt(unit, 16)));
 }
 
-export async function appInfo(udid: string, bundleId: string): Promise<{ executable?: string; name?: string } | undefined> {
+/**
+ * The names an app has in its languages (App.app/fr.lproj/InfoPlist.strings): iOS shows the one of the phone's language,
+ * so an app was never known to be in front, and launched twice (28 s), wherever that is not its Info.plist's name
+ * (found December 20, 2026). One short process for all of them.
+ */
+async function localizedNames(path: string): Promise<string[]> {
+  const script = 'for key in CFBundleDisplayName CFBundleName; do plutil -extract "$key" raw "$1"/*.lproj/InfoPlist.strings; done 2>/dev/null; exit 0';
+  const { stdout } = await run("/bin/sh", ["-c", script, "sh", path], { timeoutMs: 10_000 }).catch(() => ({ stdout: "" }));
+  // plutil says which file lacks the key on a line of its own.
+  return [...new Set(stdout.split("\n").map((line) => line.trim()).filter((line) => line && !line.includes(".lproj/InfoPlist.strings")))];
+}
+
+/** name: the app's own (its Info.plist's); names: what iOS may show for it instead, by language. */
+export async function appInfo(udid: string, bundleId: string): Promise<{ executable?: string; name?: string; names?: string[] } | undefined> {
   try {
     const { stdout } = await simctl(["appinfo", udid, bundleId], 15_000);
     if (!stdout.includes("CFBundleIdentifier")) return undefined;
@@ -29,9 +42,10 @@ export async function appInfo(udid: string, bundleId: string): Promise<{ executa
     const fromPlist = async (key: string) =>
       path ? (await run("plutil", ["-extract", key, "raw", join(path, "Info.plist")], { timeoutMs: 10_000 }).catch(() => undefined))?.stdout.trim() || undefined : undefined;
     const name = (await fromPlist("CFBundleDisplayName")) ?? (await fromPlist("CFBundleName")) ?? plistValue(stdout, "CFBundleDisplayName") ?? plistValue(stdout, "CFBundleName");
+    const names = path ? await localizedNames(path) : [];
     // Composed (é one letter, not e and an accent, as simctl prints it): the system log matches a process by the composed
     // name alone (measured on iOS 27.2).
-    return { executable: ((await fromPlist("CFBundleExecutable")) ?? plistValue(stdout, "CFBundleExecutable"))?.normalize("NFC"), name };
+    return { executable: ((await fromPlist("CFBundleExecutable")) ?? plistValue(stdout, "CFBundleExecutable"))?.normalize("NFC"), name, ...(names.length ? { names } : {}) };
   } catch {
     return undefined;
   }
