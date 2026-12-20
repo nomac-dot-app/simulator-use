@@ -159,13 +159,27 @@ async function place(params: Record<string, unknown>): Promise<Placed> {
   return { ...sync.place };
 }
 
-/** An archive holds the files the manifest asked for and the folders they are in, nothing else. */
+/**
+ * A path as the workspace's disk (APFS) tells files apart: é as one letter or two is one file, and so are Foo.swift and
+ * foo.swift. A file renamed only so was removed as gone, right after its new name was written (found December 20, 2026).
+ */
+const onDisk = (path: string) => path.normalize("NFC").toLowerCase();
+
+/** tar reads and prints names as they are only in a UTF-8 locale; in any other, é comes out as \303\251. */
+const inUtf8 = () => ({ ...process.env, LC_ALL: "en_US.UTF-8" });
+
+/**
+ * An archive holds the files the manifest asked for and the folders they are in, nothing else. Names are compared
+ * composed (é one letter): macOS's tar lists every accented letter as two, whatever the archive or the project has, and
+ * on this disk both are the same file. Until 0.19.7 a project with one such name was refused whole.
+ */
 async function onlyAskedFor(file: string, missing: Set<string>): Promise<void> {
-  const { stdout } = await run("/usr/bin/tar", ["-tzf", file], { timeoutMs: 5 * 60_000 });
+  const { stdout } = await run("/usr/bin/tar", ["-tzf", file], { timeoutMs: 5 * 60_000, env: inUtf8() });
+  const asked = new Set([...missing].map((path) => path.normalize("NFC")));
   for (const line of stdout.split("\n")) {
-    const member = line.replace(/^\.\//, "").replace(/\/+$/, "");
-    if (member === "" || member === "." || missing.has(member)) continue;
-    if (![...missing].some((path) => path.startsWith(`${member}/`))) throw new Error(`archive_unexpected: ${member.slice(0, 200)} was not asked for`);
+    const member = line.replace(/^\.\//, "").replace(/\/+$/, "").normalize("NFC");
+    if (member === "" || member === "." || asked.has(member)) continue;
+    if (![...asked].some((path) => path.startsWith(`${member}/`))) throw new Error(`archive_unexpected: ${member.slice(0, 200)} was not asked for`);
   }
 }
 
@@ -226,7 +240,7 @@ async function write(sync: Sync, archive: Record<string, unknown> | undefined): 
       // The folders the manifest's files go in are real folders, as on the client: a link left in one's place goes.
       for (const path of sync.missing) await realFoldersIn(root, path);
       // bsdtar keeps every entry inside root: it strips a leading / and refuses .. without -P.
-      await run("/usr/bin/tar", ["-xzf", file, "-C", root], { timeoutMs: 10 * 60_000 });
+      await run("/usr/bin/tar", ["-xzf", file, "-C", root], { timeoutMs: 10 * 60_000, env: inUtf8() });
     } finally {
       await unlink(file).catch(() => {});
     }
@@ -250,10 +264,10 @@ async function write(sync: Sync, archive: Record<string, unknown> | undefined): 
     }
   }
   const before = await readIndex(sync.project);
-  const now = new Set(entries.map((e) => e.path));
+  const now = new Set(entries.map((e) => onDisk(e.path)));
   let removed = 0;
   for (const path of Object.keys(before)) {
-    if (now.has(path) || !safePath(path) || !(await realFolders(root, path))) continue;
+    if (now.has(onDisk(path)) || !safePath(path) || !(await realFolders(root, path))) continue;
     await rm(join(root, path), { force: true });
     removed++;
   }
@@ -648,7 +662,7 @@ async function mirror(from: string, to: string): Promise<{ written: number; remo
         await walk(path);
         continue;
       }
-      files.add(rel);
+      files.add(onDisk(rel));
       const target = join(to, rel);
       await realFoldersIn(to, rel);
       if (await sameContent(path, target, entry.isSymbolicLink())) continue;
@@ -667,7 +681,7 @@ async function mirror(from: string, to: string): Promise<{ written: number; remo
         if (!SKIP_DIRS.has(entry.name)) await prune(path);
         continue;
       }
-      if (!files.has(path.slice(to.length + 1))) {
+      if (!files.has(onDisk(path.slice(to.length + 1)))) {
         await unlink(path);
         removed++;
       }

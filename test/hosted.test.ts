@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -70,6 +70,42 @@ test("the sync writes only what the workspace lacks, sets every mtime, and remov
   const third = await sync({ "App/App.swift": "let a = 2\n", "run.sh": "echo hi\n" });
   assert.deepEqual(third.missing, ["run.sh"]);
   assert.ok(lstatSync(join(root, "run.sh")).isFile());
+});
+
+// macOS's tar lists and writes every accented letter as two (e and its accent), whatever the project's file has; git
+// and most editors write one. Until 0.19.7 such a project was refused whole: "archive_unexpected: Café was not asked for".
+test("a project whose file and folder names have accented letters syncs, in either form, and only what changed goes again", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "su-ws-"));
+  await hosted("simulator-use/configure", { workspace });
+  const root = join(workspace, "src", project);
+  const files = { "Caf\u00e9/Men\u00fc \u0394.swift": "let a = 1\n", "Cafe\u0301.txt": "apart\n", "\ud55c\uae00.txt": "hangul\n", "Plain.swift": "let p = 1\n" };
+  const first = await sync(files);
+  assert.equal(first.placed.state, "done", String(first.placed.error));
+  for (const [path, text] of Object.entries(files)) assert.equal(readFileSync(join(root, path), "utf8"), text);
+  const same = await sync(files);
+  assert.deepEqual([same.missing, same.placed.state, same.placed.removed], [[], "done", 0]);
+  const changed = await sync({ ...files, "Caf\u00e9/Men\u00fc \u0394.swift": "let a = 2\n" });
+  assert.deepEqual([changed.missing, changed.placed.state], [["Caf\u00e9/Men\u00fc \u0394.swift"], "done"]);
+  assert.equal(readFileSync(join(root, "Caf\u00e9/Men\u00fc \u0394.swift"), "utf8"), "let a = 2\n");
+  // Another name is still another name.
+  const c = client({ "Caf\u00e9.swift": "1" }), id = syncId(), extra = client({ "Caf\u00e9.swift": "1", "Cafe.swift": "2" });
+  await hosted("simulator-use/sync", { op: "manifest", id, project, page: 0, pages: 1, entries: c.entries });
+  const refused = (await hosted("simulator-use/sync", { op: "place", id, archive: extra.archive(["Caf\u00e9.swift", "Cafe.swift"]) })) as Record<string, unknown>;
+  assert.match(String(refused.error), /archive_unexpected: Cafe\.swift was not asked for/);
+});
+
+test("a file renamed only in its capitals, or in how its accent is written, stays in the workspace", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "su-ws-"));
+  await hosted("simulator-use/configure", { workspace });
+  const root = join(workspace, "src", project);
+  const before = { "Foo.swift": "1", "Views/Bar.swift": "2", "Caf\u00e9.txt": "3", "Gone.swift": "4" };
+  assert.equal((await sync(before)).placed.state, "done");
+  const after = { "foo.swift": "1", "views/Bar.swift": "2", "Cafe\u0301.txt": "3" };
+  const renamed = await sync(after);
+  assert.deepEqual([renamed.placed.state, renamed.placed.removed], ["done", 1]);
+  for (const [path, text] of Object.entries(after)) assert.equal(readFileSync(join(root, path), "utf8"), text);
+  assert.equal(existsSync(join(root, "Gone.swift")), false, "what the client deleted still goes");
+  assert.deepEqual((await sync(after)).missing, []);
 });
 
 test("a place before every page arrived, an archive that is not the one announced, and paths outside are refused", async () => {
@@ -383,6 +419,13 @@ test("an uploaded project or .app is unpacked into the workspace, only what diff
     const three = await fetchOnce("3", third.sha256);
     assert.equal(three.removed, 2);
     assert.equal(existsSync(join(root, "Sources/C.swift")), false);
+    // Renamed only in its capitals, the content the same: the file stays, it is not taken for one the project lost.
+    renameSync(join(project, "Sources/A.swift"), join(project, "Sources/a.swift"));
+    const renamed = packed(join(project, "..", "renamed.tgz"), "Sources/a.swift");
+    body = renamed.data;
+    const four = await fetchOnce("7", renamed.sha256);
+    assert.deepEqual([four.state, four.removed], ["done", 0]);
+    assert.equal(readFileSync(join(root, "Sources/a.swift"), "utf8"), "let a = 1\n");
     const wrong = await fetchOnce("5", "0".repeat(64), "other");
     assert.equal(wrong.state, "failed");
     assert.match(String(wrong.error), /^upload_checksum_mismatch/);
