@@ -88,8 +88,29 @@ async function on<T>(dir: string, hosted: boolean, body: () => Promise<T>): Prom
   try {
     return await body();
   } finally {
+    // A keeper's look started by the body may still be on its way: once its commands stop coming, it has ended, so
+    // none of it runs under the next test's PATH.
     resetWidgets();
+    await quiet(dir);
     restoreEnv(saved);
+  }
+}
+
+/** Waits until the phone's commands have stopped for 300 ms (at most 5 s). */
+async function quiet(dir: string): Promise<void> {
+  const count = () => {
+    try {
+      return readFileSync(join(dir, "calls"), "utf8").length;
+    } catch {
+      return 0;
+    }
+  };
+  let last = count();
+  for (let still = 0, waited = 0; still < 3 && waited < 5000; waited += 100) {
+    await new Promise((done) => setTimeout(done, 100));
+    const now = count();
+    still = now === last ? still + 1 : 0;
+    last = now;
   }
 }
 
