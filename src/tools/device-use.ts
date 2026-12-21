@@ -6,6 +6,7 @@ import { axePath } from "../engine/axe.ts";
 import { heldDevice, holdDevice } from "../engine/state.ts";
 import type { Tool } from "./types.ts";
 import { setting } from "../settings.ts";
+import { widgetsOn } from "../engine/widgets.ts";
 
 /** At most this many booted at once when set; a cloud VM sets 1 (a 6-core, 8 GB VM drives one Simulator well). */
 const maxBooted = () => Number(setting("MAX_BOOTED")) || Infinity;
@@ -16,7 +17,7 @@ export const deviceUse: Tool = {
   name: "device_use",
   title: "Choose a Simulator",
   description:
-    "Choose the Simulator the other tools use, booting it if needed (one boot at a time), and optionally set dark or light appearance, a clean status bar (9:41, full battery) for screenshots, or fold an iPhone Duo.",
+    "Choose the Simulator the other tools use, booting it if needed (one boot at a time), and optionally set dark or light appearance, a clean status bar (9:41, full battery) for screenshots, fold an iPhone Duo, or turn on widgets and Live Activities on a NoMac phone.",
   inputSchema: {
     type: "object",
     properties: {
@@ -24,6 +25,7 @@ export const deviceUse: Tool = {
       appearance: { type: "string", enum: ["light", "dark"], description: "Light or dark mode" },
       status_bar: { type: "string", enum: ["clean", "real"], description: "clean: 9:41 and full bars; real: undo" },
       fold: { type: "string", enum: ["closed", "book", "open"], description: "iPhone Duo: answers once that screen is in use" },
+      widgets: { type: "string", enum: ["on"], description: "on: draws apps' widgets, controls and Live Activities (a NoMac phone starts without them, to save memory)" },
     },
     additionalProperties: false,
   },
@@ -65,6 +67,13 @@ export const deviceUse: Tool = {
     } else if (args.status_bar === "real") {
       await run("xcrun", ["simctl", "status_bar", device.udid, "clear"], { timeoutMs: 15_000 });
       lines.push("Status bar: real values.");
+    }
+    if (args.widgets === "on") {
+      const started = Date.now();
+      const { already } = await widgetsOn(device.udid).catch((error: Error) => {
+        throw new ToolError(`Could not turn widgets on: ${error.message.split("\n")[0]}`, "Call device_use with widgets on again.");
+      });
+      lines.push(already ? "Widgets: on already, so apps' widgets, controls and Live Activities are drawn." : `Widgets on in ${((Date.now() - started) / 1000).toFixed(1)} s: apps' widgets, controls and Live Activities are drawn${setting("HOSTED") ? "; Apple's own widgets stay off" : ""}.`);
     }
     if (args.fold) {
       const folded = await fold(device, args.fold as string);
