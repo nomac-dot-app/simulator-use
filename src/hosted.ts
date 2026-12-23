@@ -4,7 +4,7 @@
  * work happens here: hostd checks every request's shape first (mac-protocol's sim operation) and passes it on.
  */
 
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { chmod, lstat, lutimes, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, statfs, unlink, writeFile } from "node:fs/promises";
@@ -297,10 +297,37 @@ const files = new Map<string, string>();
 
 const trimmed = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") : path);
 
-/** The folders whose files an answer may name: the workspace, the build cache and simulator-use's own. */
+/**
+ * The folders whose files an answer may name: the workspace, the build cache, simulator-use's own and the phone user's
+ * temporary folder in /var/folders.
+ */
 function fileRoots(): string[] {
-  return [workspace, process.env.SIMULATOR_USE_CACHE_DIR, stateDir()].filter((r): r is string => typeof r === "string" && r.startsWith("/")).map(trimmed);
+  return [workspace, process.env.SIMULATOR_USE_CACHE_DIR, stateDir(), userTemp()].filter((r): r is string => typeof r === "string" && r.startsWith("/")).map(trimmed);
 }
+
+// undefined until looked up; then the folder, or "" where there is none.
+let userTempDir: string | undefined;
+/**
+ * The phone user's own temporary folder (DARWIN_USER_TEMP_DIR, /var/folders/<2>/<…>/T), where xcodebuild writes the result
+ * bundle of a run that failed before it built, whatever TMPDIR says. The session's own: it is emptied when the user is wiped.
+ */
+function userTemp(): string | undefined {
+  if (userTempDir === undefined) {
+    try {
+      const dir = execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+      userTempDir = /^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/?$/.test(dir) ? trimmed(dir) : "";
+    } catch {
+      userTempDir = "";
+    }
+  }
+  return userTempDir || undefined;
+}
+
+/**
+ * Any user's folder in /var/folders (its temporary, cache and other folders), also as JSON escapes it: a path there that
+ * is not in the phone user's temporary folder loses it, and is never a link.
+ */
+const USER_FOLDERS = /(?:\\?\/private)?\\?\/var\\?\/folders\\?\/[\w+-]{1,8}\\?\/[\w+-]{1,64}/g;
 
 /** A folder as an answer may write it: as given, and by its real path (/var is /private/var). */
 function forms(path: string): string[] {
@@ -369,8 +396,9 @@ type Found = { index: number; root: Root; begins: boolean; cut?: number };
 
 /**
  * Every place in text where a host folder starts, the earliest first, and at one place the longest folder: the folder
- * itself or a path in it, never a longer name that starts the same (/ws/cache2). And where a line cut short (…, the
- * tools cut long lines) ends inside one's name: its beginning, at least two letters, right before the cut.
+ * itself or a path in it, never a longer name that starts the same (/ws/cache2); any user's folder in /var/folders
+ * (USER_FOLDERS) too. And where a line cut short (…, the tools cut long lines) ends inside one's name: its beginning,
+ * at least two letters, right before the cut.
  */
 function occurrences(text: string, roots: Root[]): Found[] {
   const found: Found[] = [];
@@ -378,6 +406,10 @@ function occurrences(text: string, roots: Root[]): Found[] {
     for (let i = text.indexOf(root.at); i >= 0; i = text.indexOf(root.at, i + 1)) {
       if (text[i + root.at.length] === "/" || endsHere(text, i + root.at.length)) found.push({ index: i, root, begins: beginsHere(text, i) });
     }
+  }
+  for (const m of text.matchAll(USER_FOLDERS)) {
+    const escaped = m[0].includes("\\");
+    if (text[m.index + m[0].length] === "/" || endsHere(text, m.index + m[0].length)) found.push({ index: m.index, root: { at: m[0], links: false, mark: "…", walk: !escaped }, begins: beginsHere(text, m.index) });
   }
   for (let cut = text.indexOf("…"); cut >= 0; cut = text.indexOf("…", cut + 1)) {
     let best: { k: number; root: Root } | undefined;

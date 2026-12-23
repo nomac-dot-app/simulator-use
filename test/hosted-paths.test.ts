@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -36,10 +36,10 @@ const roots = [workspace, cache, state, home, base];
 const read = (result: { content: unknown[] }) => hostedAnswer(result).content.map((c) => String((c as { text?: unknown }).text ?? "")).join("\n");
 const answer = async (tool: string, args: Record<string, unknown> = {}) => read(toContent(await callTool(tool, args, { waitForJobs: true })));
 
-/** No folder of the host survives in a text, nor any part of one cut where a space was. */
+/** No folder of the host survives in a text, nor any part of one cut where a space was, nor any user's in /var/folders. */
 function noHostPath(text: string, what: string) {
   for (const root of roots) assert.ok(!text.includes(root), `${what} names ${root}:\n${text}`);
-  assert.ok(!/su host |nmw ws|pool user/.test(text), `${what} names a part of a host path:\n${text}`);
+  assert.ok(!/su host |nmw ws|pool user|\/var\/folders\//.test(text), `${what} names a part of a host path:\n${text}`);
 }
 
 /** The stand-ins: xcodebuild, simctl and xcresulttool (xcrun), the phone's screen stream; and the project's files. */
@@ -157,7 +157,7 @@ test("a hosted phone's tools name no folder of the host, spaces and all", { skip
  * Every other answer that names a path of the host, written as its tool writes it (each names it with hostPath), and
  * paths no tool named: xcodebuild's own lines, an error's quoted path, a file since removed.
  */
-test("every answer that names a host path reads without it: files and folders as links, the rest without the host's folder", { skip: process.platform !== "darwin" }, async () => {
+test("every answer that names a host path reads without it: files and folders as links, the rest without the host's folder", { skip: process.platform !== "darwin" }, async (t) => {
   await onTheHost(async () => {
     const derived = join(cache, "DerivedData", "My Demo App-c83b5bc795dc");
     const files = {
@@ -175,6 +175,11 @@ test("every answer that names a host path reads without it: files and folders as
       writeFileSync(file, "{}");
     }
     const app = join(files.app, "..");
+    const userTemp = execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).trim().replace(/\/$/, "");
+    const errorBundle = join(userTemp, `ResultBundle_2026-23-12_10-10-${process.pid}.xcresult`);
+    mkdirSync(errorBundle, { recursive: true });
+    writeFileSync(join(errorBundle, "Info.plist"), "<plist/>");
+    t.after(() => rmSync(errorBundle, { recursive: true, force: true }));
     const cases: Array<[string, string, RegExp]> = [
       ["ui_look full", `iPhone 17 Pro (iOS 27.0)\nfull tree: ${hostPath(files.tree)}`, /\nfull tree: file_[a-f0-9]{40}\/tree-5E55E550-1798000000000\.json$/],
       ["ui_look screenshot_file", `iPhone 17 Pro (iOS 27.0)\nscreenshot file: ${hostPath(files.screenshot)}`, /\nscreenshot file: file_[a-f0-9]{40}\/screen-5E55E550-1798000000000\.png$/],
@@ -191,6 +196,13 @@ test("every answer that names a host path reads without it: files and folders as
       ["the phone's own files", `Documents: ${home}/Library/Developer/CoreSimulator/Devices/${udid}/data/Documents`, /^Documents: ~\/Library\/Developer\/CoreSimulator\/Devices\/[A-F0-9-]+\/data\/Documents$/],
       ["a synced project", `${synced} does not exist.\n${synced}/Sources/App.swift:3:1: error: x`, /^\. does not exist\.\nSources\/App\.swift:3:1: error: x$/],
       ["an upload", `Could not install ${join(workspace, "src", `upload_${"c".repeat(32)}`)}/Demo.app: no Info.plist`, /^Could not install Demo\.app: no Info\.plist$/],
+      // xcodebuild's result bundle of a run that failed before building, in the phone user's temporary folder in
+      // /var/folders (as xcodebuild writes it, without /private): a link; one since removed, and any other user's
+      // folder there, without the folder.
+      ["xcodebuild's error result bundle", `xcodebuild: error: Unable to find a destination matching the provided destination specifier.\nWriting error result bundle to ${errorBundle}`, /\nWriting error result bundle to file_[a-f0-9]{40}\/ResultBundle_2026-23-12_10-10-\d+\.xcresult\.zip$/],
+      ["a result bundle since removed", `Writing error result bundle to ${userTemp}/ResultBundle_gone.xcresult`, /^Writing error result bundle to …\/ResultBundle_gone\.xcresult$/],
+      ["another user's cache", `/private/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/C/clang/ModuleCache/3J/Foundation-1.pcm: error: module file out of date`, /^…\/C\/clang\/ModuleCache\/3J\/Foundation-1\.pcm: error: module file out of date$/],
+      ["another user's temporary file", `cp: /var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T/TemporaryItems/x y.txt: Permission denied`, /^cp: …\/T\/TemporaryItems\/x y\.txt: Permission denied$/],
     ];
     for (const project of [join(checkout, "Missing Folder"), join(cache, "Not A Project")]) {
       if (project.startsWith(cache)) mkdirSync(project, { recursive: true });
@@ -206,6 +218,20 @@ test("every answer that names a host path reads without it: files and folders as
       const out = hostedText(text);
       noHostPath(out, what);
       assert.match(out, want, what);
+    }
+
+    // The error result bundle downloads like any other folder an answer names.
+    const id = /file_[a-f0-9]{40}/.exec(hostedText(`Writing error result bundle to ${errorBundle}`))![0];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      await new Response(init?.body).arrayBuffer();
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+    try {
+      const got = (await hosted("simulator-use/get", { id: `get_${"8".repeat(40)}`, file: id, url: "https://r2.example.test/put" })) as Record<string, unknown>;
+      assert.equal(got.state, "done", JSON.stringify(got));
+    } finally {
+      globalThis.fetch = realFetch;
     }
   });
 });
