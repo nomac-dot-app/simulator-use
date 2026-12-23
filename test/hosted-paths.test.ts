@@ -13,7 +13,7 @@ import { listDevices } from "../src/engine/simctl.ts";
 import { setCurrentApp } from "../src/engine/state.ts";
 import { findProject, formatIssue } from "../src/engine/xcode.ts";
 import { ToolError } from "../src/errors.ts";
-import { downloadName, hosted, hostedAnswer, hostedText, repositoryName, setFolderLimit } from "../src/hosted.ts";
+import { downloadName, hosted, hostedAnswer, hostedText, repositoryName, setAnswerWithin, setFolderLimit } from "../src/hosted.ts";
 import { callTool, toContent } from "../src/registry.ts";
 
 /**
@@ -254,11 +254,86 @@ test("a folder an answer names downloads as a zip that unpacks to it, links kept
     // The host's own folders, and the workspace's src, never become ids: their paths lose the host's folder.
     assert.equal(hostedText(`Cache: ${cache}`), "Cache: …");
     assert.equal(hostedText(`Workspace: ${workspace}/src.`), "Workspace: …/src.");
-    // A folder that is a link to elsewhere is no download.
+    // A folder that is a link to elsewhere is no download; one to a folder that holds a host folder is no id either.
     symlinkSync(home, join(cache, "home link"));
-    const linked = /file_[a-f0-9]{40}/.exec(hostedText(`See ${join(cache, "home link")}`))?.[0];
+    assert.equal(hostedText(`See ${join(cache, "home link")}`), "See …/home link");
+    symlinkSync(bin, join(cache, "bin link"));
+    const linked = /file_[a-f0-9]{40}/.exec(hostedText(`See ${join(cache, "bin link")}`))?.[0];
     assert.ok(linked);
     await assert.rejects(hosted("simulator-use/get", { id: `get_${"7".repeat(40)}`, file: linked, url: "https://r2.example.test/put" }), /file_not_found/);
+  });
+});
+
+test("a path is never read past the next one, nor a host folder linked however it is written, cut or escaped", { skip: process.platform !== "darwin" }, async () => {
+  await onTheHost(async () => {
+    const derived = join(cache, "DerivedData", "My Demo App-c83b5bc795dc");
+    mkdirSync(join(derived, "Build", "Products"), { recursive: true });
+    // A path not on disk ends where the next path in a host folder begins, whatever stands between them.
+    for (const [text, want] of [
+      [`DYLD_FRAMEWORK_PATH=${derived}/Build/Products/Release-iphonesimulator:${home}/Library/Frameworks`, "DYLD_FRAMEWORK_PATH=…/DerivedData/My Demo App-c83b5bc795dc/Build/Products/Release-iphonesimulator:~/Library/Frameworks"],
+      [`${cache}/gone:${workspace}/src/x`, "…/gone:…/src/x"],
+      [`[${cache}/gone][${state}/y]`, "[…/gone][…/y]"],
+      [`${cache}/gone=${workspace}/x|${state}/y`, "…/gone=…/x|…/y"],
+      [`The folder “${cache}/gone”→“${state}/x” failed`, "The folder “…/gone”→“…/x” failed"],
+    ]) assert.equal(hostedText(text!), want);
+    // The host's own folders, and the workspace's src, by any other spelling: no id, no name of theirs.
+    for (const spelled of [`${cache}/`, `${cache}//`, `${cache}/.`, `${workspace}/`, `${workspace}//cache`, `${workspace}/./cache`, `${cache}/../src`, `${workspace}/src/`, `${state}/`]) {
+      const out = hostedText(`See ${spelled} now`);
+      noHostPath(out, spelled);
+      assert.match(out, /^See …[/.a-z]* now$/, spelled);
+    }
+    // A line cut short inside a host folder's name (the tools cut long lines at 200 or 300 characters): none of it stays.
+    for (const root of [workspace, cache, state]) {
+      for (let k = 2; k < root.length; k++) assert.equal(hostedText(`Ld ${root.slice(0, k)}…`), "Ld …", root.slice(0, k));
+    }
+    const line = `ProcessInfoPlistFile ${derived}/Build/Products/My Demo App.app/Info.plist ${checkout}/My Demo App/Info.plist (in target 'My Demo App')`;
+    for (let at = 30; at < line.length; at += 7) noHostPath(hostedText(`${line.slice(0, at)}…`), `cut at ${at}`);
+    // An app's log of its own JSON, which escapes every slash.
+    const json = JSON.stringify({ log: `${derived}/build.log`, home: `${home}/Documents` }).replaceAll("/", "\\/");
+    const escaped = hostedText(json);
+    assert.equal(escaped, '{"log":"…\\/DerivedData\\/My Demo App-c83b5bc795dc\\/build.log","home":"~\\/Documents"}');
+
+    // Folders zip one at a time, and a folder by two spellings shares one zip.
+    const folders = ["One.xcresult", "Two.xcresult"].map((name) => join(derived, "Results", name));
+    for (const folder of folders) {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, "Info.plist"), "<plist/>");
+    }
+    const idOf = (path: string) => /file_[a-f0-9]{40}/.exec(hostedText(`Result bundle: ${hostPath(path)}`))![0];
+    const ids = [idOf(folders[0]!), idOf(`${derived}/Results/../Results/One.xcresult`), idOf(folders[1]!)];
+    assert.notEqual(ids[0], ids[1]);
+    const zips = () => execFileSync("/bin/ls", [tmpdir()], { encoding: "utf8" }).split("\n").filter((n) => n.startsWith("simulator-use-zip-"));
+    const realFetch = globalThis.fetch;
+    const held: Array<() => void> = [];
+    let most = 0;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      await new Response(init?.body).arrayBuffer();
+      most = Math.max(most, zips().length);
+      await new Promise<void>((resolve) => held.push(resolve));
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+    setAnswerWithin(200);
+    try {
+      const gets = ids.map((file, i) => hosted("simulator-use/get", { id: `get_${String(i + 1).repeat(40)}`, file, url: "https://r2.example.test/put" }) as Promise<Record<string, unknown>>);
+      assert.deepEqual((await Promise.all(gets)).map((g) => g.state), ["running", "running", "running"]);
+      // The first folder's zip is sent for both of its ids; the second's is not made until that zip is gone.
+      assert.equal(held.length, 2);
+      assert.equal(zips().length, 1);
+      held.splice(0).forEach((release) => release());
+      for (let i = 0; i < 100 && held.length < 1; i++) await new Promise((r) => setTimeout(r, 20));
+      assert.equal(held.length, 1);
+      held.splice(0).forEach((release) => release());
+      for (const [i] of ids.entries()) {
+        let got = (await hosted("simulator-use/get", { id: `get_${String(i + 1).repeat(40)}`, file: ids[i], url: "https://r2.example.test/put" })) as Record<string, unknown>;
+        for (let n = 0; n < 50 && got.state === "running"; n++) got = (await hosted("simulator-use/get", { id: `get_${String(i + 1).repeat(40)}`, file: ids[i], url: "https://r2.example.test/put" })) as Record<string, unknown>;
+        assert.equal(got.state, "done", JSON.stringify(got));
+      }
+      assert.equal(most, 1);
+      assert.deepEqual(zips(), []);
+    } finally {
+      setAnswerWithin(8_000);
+      globalThis.fetch = realFetch;
+    }
   });
 });
 

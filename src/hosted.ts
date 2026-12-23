@@ -312,14 +312,23 @@ function forms(path: string): string[] {
   }
 }
 
-/** A folder of this host an answer's path can start in: links, whether its files and folders become ids. */
-type Root = { at: string; links: boolean; home?: true };
+/**
+ * A folder of this host as an answer may write it: links, whether its files and folders become ids; mark, what is left
+ * of it in the answer; walk, whether the path's end is looked for on disk (else only the folder itself is replaced).
+ */
+type Root = { at: string; links: boolean; mark: "…" | "~"; walk: boolean };
 
-/** The folders an answer may name, and the phone's user's home (the phone's own files, its temporary folder), longest first. */
+/**
+ * The folders an answer may name, and the phone's user's home (the phone's own files, its temporary folder), as written
+ * and as JSON escapes them (\/Users\/...: an app's log of its own JSON), longest first.
+ */
 function hostRoots(): Root[] {
-  const roots: Root[] = fileRoots().flatMap(forms).map((at) => ({ at, links: true }));
   const home = trimmed(homedir());
-  if (home.startsWith("/")) roots.push(...forms(home).map((at) => ({ at, links: false, home: true as const })));
+  const roots: Root[] = [
+    ...fileRoots().flatMap(forms).map((at) => ({ at, links: true, mark: "…" as const, walk: true })),
+    ...(home.startsWith("/") ? forms(home).map((at) => ({ at, links: false, mark: "~" as const, walk: false })) : []),
+  ];
+  roots.push(...roots.map((r) => ({ ...r, at: r.at.replaceAll("/", "\\/"), links: false, walk: false })));
   // Never / itself: every path would be the host's.
   return roots.filter((r) => r.at.length > 1).sort((a, b) => b.at.length - a.at.length);
 }
@@ -330,6 +339,8 @@ const endsHere = (text: string, at: number) => {
   const c = text[at];
   return c === undefined || (!NAME_CHAR.test(c) && c !== "/" && !(c === "." && NAME_CHAR.test(text[at + 1] ?? "")));
 };
+/** Whether text[at] begins a path rather than continuing a word or another path. */
+const beginsHere = (text: string, at: number) => at === 0 || !(NAME_CHAR.test(text[at - 1]!) || "/.\\".includes(text[at - 1]!));
 
 /** Where a path in text ends at the latest: at a line's end, a quote or a bracket, and within 1024 characters (macOS's PATH_MAX). */
 function hardStop(text: string, start: number): number {
@@ -345,26 +356,53 @@ const statOf = (path: string) => {
     return undefined;
   }
 };
-
-/** The next place in text, from on, where a path in a host folder starts: the earliest, and there the longest folder. */
-function nextRoot(text: string, from: number, roots: Root[]): { index: number; root: Root } | undefined {
-  let best: { index: number; root: Root } | undefined;
-  for (const root of roots) {
-    let index = text.indexOf(root.at, from);
-    // The folder itself or a path in it, never a longer name that starts the same (/ws/cache2).
-    while (index >= 0 && text[index + root.at.length] !== "/" && !endsHere(text, index + root.at.length)) index = text.indexOf(root.at, index + 1);
-    if (index >= 0 && (!best || index < best.index)) best = { index, root };
+const realOf = (path: string) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
   }
-  return best;
+};
+
+/** Where a host folder starts in text: begins, at a path's start; cut, the end of one cut short (…) within its name. */
+type Found = { index: number; root: Root; begins: boolean; cut?: number };
+
+/**
+ * Every place in text where a host folder starts, the earliest first, and at one place the longest folder: the folder
+ * itself or a path in it, never a longer name that starts the same (/ws/cache2). And where a line cut short (…, the
+ * tools cut long lines) ends inside one's name: its beginning, at least two letters, right before the cut.
+ */
+function occurrences(text: string, roots: Root[]): Found[] {
+  const found: Found[] = [];
+  for (const root of roots) {
+    for (let i = text.indexOf(root.at); i >= 0; i = text.indexOf(root.at, i + 1)) {
+      if (text[i + root.at.length] === "/" || endsHere(text, i + root.at.length)) found.push({ index: i, root, begins: beginsHere(text, i) });
+    }
+  }
+  for (let cut = text.indexOf("…"); cut >= 0; cut = text.indexOf("…", cut + 1)) {
+    let best: { k: number; root: Root } | undefined;
+    for (const root of roots) {
+      if (!root.walk) continue;
+      for (let k = root.at.length - 1; k >= 2 && k > (best?.k ?? 1); k--) {
+        if (text.endsWith(root.at.slice(0, k), cut) && beginsHere(text, cut - k)) {
+          best = { k, root };
+          break;
+        }
+      }
+    }
+    if (best) found.push({ index: cut - best.k, root: best.root, begins: true, cut });
+  }
+  return found.sort((a, b) => a.index - b.index || b.root.at.length - a.root.at.length);
 }
 
 /**
  * Where the path at text[start] ends: the longest that a tool named as it wrote it (hostPath); else, folder by folder, the
  * longest that is on this disk, so a name with spaces is whole; else, for one not (or no longer) here, where its name ends.
+ * Never past cap, where another path in a host folder begins.
  */
-function pathEnd(text: string, start: number, root: Root, named: string[]): number {
+function pathEnd(text: string, start: number, root: Root, named: string[], cap: number): number {
   for (const path of named) if (path.length >= root.at.length && text.startsWith(path, start) && endsHere(text, start + path.length)) return start + path.length;
-  const limit = hardStop(text, start);
+  const limit = Math.min(hardStop(text, start), cap);
   let end = start + root.at.length;
   for (;;) {
     if (text[end] !== "/") return end;
@@ -414,14 +452,18 @@ export function repositoryName(url: string): string | undefined {
   return last && /^[A-Za-z0-9._-]{1,100}$/.test(last) ? last : undefined;
 }
 
-/** A file here, or a folder that is none of the host's own (a root, the workspace's src): what an id may name. */
+/** Whether a folder, by its real path, is one of the host's own (a root, the workspace's src) or holds one. */
+function ownFolder(real: string): boolean {
+  const own = [...fileRoots(), ...(workspace ? [join(trimmed(workspace), "src")] : [])].map(realOf);
+  return own.some((r) => r === real || r.startsWith(`${real}/`));
+}
+
+/** A file here, or a folder that is none of the host's own however it is written (x/, x//y, x/./y): what an id may name. */
 function linkable(path: string): "file" | "folder" | undefined {
   // A link is followed here; get checks where it really is.
   const st = statOf(path);
   if (st?.isFile()) return "file";
-  if (!st?.isDirectory()) return undefined;
-  const own = [...fileRoots(), ...(workspace ? [join(trimmed(workspace), "src")] : [])].flatMap(forms);
-  return own.some((r) => r === path || r.startsWith(`${path}/`)) ? undefined : "folder";
+  return st?.isDirectory() && !ownFolder(realOf(path)) ? "folder" : undefined;
 }
 
 /**
@@ -454,8 +496,9 @@ function shown(path: string, root: Root, links: boolean): string {
   const checkout = inCheckout(path);
   if (checkout !== undefined) return checkout;
   const kind = links && root.links ? linkable(path) : undefined;
-  if (kind) return `${fileId(path)}/${downloadName(basename(path), kind)}`;
-  return `${root.home ? "~" : "…"}${path.slice(root.at.length)}`;
+  // A folder by its own name, however it was written (x/.).
+  if (kind) return `${fileId(path)}/${downloadName(basename(kind === "folder" ? realOf(path) : path), kind)}`;
+  return `${root.mark}${path.slice(root.at.length)}`;
 }
 
 /**
@@ -464,14 +507,26 @@ function shown(path: string, root: Root, links: boolean): string {
  * links: files and folders as ids, for a tool's answer; an operation's error for the host gets none.
  */
 export function hostedText(text: string, links = true): string {
-  const roots = hostRoots();
-  const named = namedPaths();
+  const found = occurrences(text, hostRoots());
+  const named = found.length ? namedPaths() : [];
   let out = "";
   let from = 0;
-  for (let next = nextRoot(text, 0, roots); next; next = nextRoot(text, from, roots)) {
-    // A path in the home folder only loses it, wherever the path ends (an app's log can name many): no walk on disk.
-    const end = next.root.home ? next.index + next.root.at.length : pathEnd(text, next.index, next.root, named);
-    out += text.slice(from, next.index) + shown(text.slice(next.index, end), next.root, links);
+  let after = 0;
+  for (const [i, f] of found.entries()) {
+    if (f.index < from) continue;
+    // A folder cut short: its part goes, the cut's … stays.
+    if (f.cut !== undefined) {
+      out += text.slice(from, f.index);
+      from = f.cut;
+      continue;
+    }
+    // A path not found on disk ends before the next one in a host folder begins (a:b lists, [a][b], a=b).
+    after = Math.max(after, i + 1);
+    while (after < found.length && (found[after]!.index < f.index + f.root.at.length || !found[after]!.begins)) after++;
+    const cap = found[after]?.index ?? text.length;
+    // A path in the home folder, or escaped, only loses the folder wherever it ends (an app's log can name many).
+    const end = f.root.walk ? pathEnd(text, f.index, f.root, named, cap) : f.index + f.root.at.length;
+    out += text.slice(from, f.index) + shown(text.slice(f.index, end), f.root, links);
     from = end;
   }
   return out + text.slice(from);
@@ -502,12 +557,12 @@ async function get(params: Record<string, unknown>): Promise<Got> {
   let got = gets.get(id);
   if (!got) {
     const path = files.get(file);
-    const kind = path ? await insideRoots(path) : undefined;
-    if (!path || !kind) throw Object.assign(new Error("file_not_found"), { code: -32000 });
+    const inside = path ? await insideRoots(path) : undefined;
+    if (!path || !inside) throw Object.assign(new Error("file_not_found"), { code: -32000 });
     const started: Got = { state: "running" };
     gets.set(id, started);
     while (gets.size > KEEP_GETS) gets.delete(gets.keys().next().value!);
-    (kind === "folder" ? zipped(path, (zip) => upload(zip, url)) : upload(path, url)).then(
+    (inside.kind === "folder" ? zipped(inside.real, (zip) => upload(zip, url)) : upload(path, url)).then(
       (size) => Object.assign(started, { state: "done", size }),
       (error: Error) => Object.assign(started, { state: "failed", error: failure(error) }),
     );
@@ -518,22 +573,27 @@ async function get(params: Record<string, unknown>): Promise<Got> {
   return { ...got };
 }
 
-/** A file or a folder itself (never a link), whose real path is inside the folders an answer may name. */
-async function insideRoots(path: string): Promise<"file" | "folder" | undefined> {
+/**
+ * A file or a folder itself (never a link), whose real path is inside the folders an answer may name; a folder none of
+ * the host's own (ownFolder).
+ */
+async function insideRoots(path: string): Promise<{ kind: "file" | "folder"; real: string } | undefined> {
   const st = await lstat(path).catch(() => undefined);
   if (!st?.isFile() && !st?.isDirectory()) return undefined;
   const real = await realpath(path).catch(() => undefined);
   if (!real) return undefined;
   const roots = await Promise.all(fileRoots().map((root) => realpath(root).catch(() => undefined)));
   if (!roots.some((root) => root !== undefined && real.startsWith(`${root}${sep}`))) return undefined;
-  return st.isFile() ? "file" : "folder";
+  if (st.isDirectory() && ownFolder(real)) return undefined;
+  return { kind: st.isFile() ? "file" : "folder", real };
 }
 
 /** Streams the file to the link, never whole in memory: as many bytes as it had when the upload began. */
 async function upload(path: string, url: string): Promise<number> {
   const { size } = statSync(path);
   const body = size === 0 ? new Uint8Array() : (Readable.toWeb(createReadStream(path, { start: 0, end: size - 1 })) as ReadableStream<Uint8Array>);
-  const response = await fetch(url, { method: "PUT", body, headers: { "content-length": String(size) }, duplex: "half" } as RequestInit);
+  // Within a download's own time (DOWNLOAD_MS): a stalled upload never keeps a folder's zip, or the next zip's turn.
+  const response = await fetch(url, { method: "PUT", body, headers: { "content-length": String(size) }, duplex: "half", signal: AbortSignal.timeout(DOWNLOAD_MS) } as RequestInit);
   await response.body?.cancel();
   if (!response.ok) throw new Error(`upload_failed: storage answered ${response.status}`);
   return size;
@@ -546,15 +606,21 @@ const FOLDER_MAX_ENTRIES = 100_000;
 const ZIP_SPARE_BYTES = 2 * 1024 ** 3;
 export const setFolderLimit = (bytes: number) => (FOLDER_MAX_BYTES = bytes);
 
-type Pack = { ready: Promise<{ dir: string; zip: string }>; users: number };
-// The zips being made or sent, by folder: a second get of a folder while its zip is made (a link opened twice) waits for it.
+type Pack = { ready: Promise<{ dir: string; zip: string }>; users: number; done: () => void };
+// The zips being made or sent, by the folder's real path: a second get of a folder while its zip is made or sent (a link
+// opened twice) takes the same zip.
 const packs = new Map<string, Pack>();
+// One folder's zip at a time, from its making to its last upload: zips never pile up on the disk the phone lives on.
+let zipTurn: Promise<void> = Promise.resolve();
 
-/** use, given a zip of folder, made once for the gets that want it at the same time and deleted after the last. */
+/** use, given a zip of folder (a real path), made once for the gets that want it meanwhile and deleted after the last. */
 async function zipped<T>(folder: string, use: (zip: string) => Promise<T>): Promise<T> {
   let pack = packs.get(folder);
   if (!pack) {
-    pack = { ready: zipFolder(folder), users: 0 };
+    let done!: () => void;
+    const turn = zipTurn;
+    zipTurn = turn.then(() => new Promise<void>((resolve) => (done = resolve)));
+    pack = { ready: turn.then(() => zipFolder(folder)), users: 0, done: () => done() };
     packs.set(folder, pack);
   }
   pack.users++;
@@ -564,6 +630,8 @@ async function zipped<T>(folder: string, use: (zip: string) => Promise<T>): Prom
     if (--pack.users === 0) {
       packs.delete(folder);
       await pack.ready.then(({ dir }) => rm(dir, { recursive: true, force: true }), () => undefined);
+      // Its turn ends once the zip is gone (done is set when the turn began, before the zip was made).
+      pack.done();
     }
   }
 }
@@ -574,6 +642,8 @@ async function zipped<T>(folder: string, use: (zip: string) => Promise<T>): Prom
  * this user's temporary folder. Refused when larger than FOLDER_MAX_BYTES or when that disk has no room for it.
  */
 async function zipFolder(folder: string): Promise<{ dir: string; zip: string }> {
+  // Still the folder it was (code in the workspace may have put a link in its place meanwhile): ditto would follow one.
+  if (!(await lstat(folder)).isDirectory() || (await realpath(folder)) !== folder) throw new Error("file_changed: the folder is no longer there");
   let bytes = 0;
   let entries = 0;
   const walk = async (dir: string): Promise<void> => {
