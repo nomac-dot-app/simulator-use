@@ -211,7 +211,7 @@ test("answers read project paths relative to the project, and the host's other f
   assert.equal(out[1], "Sources/App.swift:48:30: error: cannot find 'undefinedName' in scope");
   assert.match(out[2]!, /^\/Applications\/Xcode\.app/, "a path outside the host's own folders stays");
   assert.equal(out[3], ". does not exist.");
-  assert.equal(out[4], `A recording that is gone: ${join(cache, "gone.mp4")}.`, "only files that exist become ids");
+  assert.equal(out[4], "A recording that is gone: …/gone.mp4.", "only files that exist become ids; a gone one's path loses the host's folder");
   assert.equal(hostedText(`Full log: ${log}`), `Full log: ${id}/build-1.log`, "the same file, the same id");
 
   // get uploads that file to the link NoMac signed.

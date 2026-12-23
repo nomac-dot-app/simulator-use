@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { isOurs } from "../engine/exec.ts";
 import { flattenFmp4, NoFramesError } from "../engine/fmp4.ts";
+import { hostPath } from "../engine/host-paths.ts";
 import { engineCall, enginePath } from "../engine/native.ts";
 import { type Device, listDevices, pickDevice } from "../engine/simctl.ts";
 import { deviceDir, heldDevice } from "../engine/state.ts";
@@ -153,11 +154,11 @@ async function stopStream(recording: Recording, running: boolean): Promise<{ tex
     await rename(part, recording.file);
   }
   const mb = (statSync(recording.file).size / 1_000_000).toFixed(1);
-  if (running) return { text: `Recorded ${seconds} s (${mb} MB): ${recording.file}` };
+  if (running) return { text: `Recorded ${seconds} s (${mb} MB): ${hostPath(recording.file)}` };
   // It ran out its 10 minutes, or its recorder ended before (the phone's screen went away).
   return Date.now() - recording.started >= (MAX_SECONDS - 5) * 1000
-    ? { text: `The recording had already stopped after ${MAX_SECONDS / 60} minutes: ${recording.file}` }
-    : { text: `The recording had stopped after ${seconds} s, when its recorder ended (${mb} MB): ${recording.file}` };
+    ? { text: `The recording had already stopped after ${MAX_SECONDS / 60} minutes: ${hostPath(recording.file)}` }
+    : { text: `The recording had stopped after ${seconds} s, when its recorder ended (${mb} MB): ${hostPath(recording.file)}` };
 }
 
 export const screenRecord: Tool = {
@@ -184,7 +185,7 @@ export const screenRecord: Tool = {
     const running = current && (await isOurs(current.pid, current.engine ? recorderLine(current.marker ?? "") : /recordVideo/)) ? current : undefined;
 
     if (args.action === "start") {
-      if (running) throw new ToolError(`Already recording since ${new Date(running.started).toLocaleTimeString()} to ${running.file}.`, 'Call screen_record {action: "stop"} first.');
+      if (running) throw new ToolError(`Already recording since ${new Date(running.started).toLocaleTimeString()} to ${hostPath(running.file)}.`, 'Call screen_record {action: "stop"} first.');
       const file = join(dir, `recording-${new Date().toISOString().replace(/[:.]/g, "-")}.mp4`);
       // On a NoMac phone the session's replay holds simctl's one recorder from the hand-over: the engine records.
       if (setting("HOSTED")) {
@@ -225,7 +226,7 @@ export const screenRecord: Tool = {
     if (!running) {
       await rm(state, { force: true });
       // It ran out its 10 minutes: the file is there all the same.
-      if (current && existsSync(current.file)) return { text: `The recording had already stopped after ${MAX_SECONDS / 60} minutes: ${current.file}` };
+      if (current && existsSync(current.file)) return { text: `The recording had already stopped after ${MAX_SECONDS / 60} minutes: ${hostPath(current.file)}` };
       throw new ToolError("Nothing is recording on this Simulator.", 'Start with screen_record {action: "start"}.');
     }
     // An interrupt makes simctl finish the file properly; a kill would leave it unplayable.
@@ -236,6 +237,6 @@ export const screenRecord: Tool = {
     if (!existsSync(running.file)) throw new ToolError("The recording stopped but left no file.");
     const seconds = Math.round((Date.now() - running.started) / 1000);
     const mb = (statSync(running.file).size / 1_000_000).toFixed(1);
-    return { text: `Recorded ${seconds} s (${mb} MB): ${running.file}` };
+    return { text: `Recorded ${seconds} s (${mb} MB): ${hostPath(running.file)}` };
   },
 };

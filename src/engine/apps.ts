@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { ToolError } from "../errors.ts";
 import { setting } from "../settings.ts";
 import { isOurs, run } from "./exec.ts";
+import { hostPath } from "./host-paths.ts";
 import { laterVersion } from "./xcode.ts";
 import { deviceDir, deviceEnv, deviceTimeZone } from "./state.ts";
 
@@ -57,7 +58,7 @@ export const BUNDLE_ID = /^[A-Za-z0-9.-]+$/;
 /** Reads the bundle id from a built .app, so `install` can name what it installed. */
 export async function bundleIdOf(appPath: string): Promise<string> {
   const plist = join(appPath, "Info.plist");
-  if (!existsSync(plist)) throw new ToolError(`${appPath} is not an .app bundle (no Info.plist).`, "Pass the path to a Simulator build, such as build/Build/Products/Debug-iphonesimulator/MyApp.app.");
+  if (!existsSync(plist)) throw new ToolError(`${hostPath(appPath)} is not an .app bundle (no Info.plist).`, "Pass the path to a Simulator build, such as build/Build/Products/Debug-iphonesimulator/MyApp.app.");
   const { stdout } = await run("plutil", ["-extract", "CFBundleIdentifier", "raw", plist], { timeoutMs: 10_000 });
   return stdout.trim();
 }
@@ -70,9 +71,9 @@ export async function install(udid: string, appPath: string, runtime?: string): 
     const phone = runtime && /^iOS (\d+(?:\.\d+)*)$/.exec(runtime)?.[1];
     const needs = phone ? (await run("plutil", ["-extract", "MinimumOSVersion", "raw", join(appPath, "Info.plist")], { timeoutMs: 10_000 }).catch(() => undefined))?.stdout.trim() : undefined;
     if (phone && needs && laterVersion(needs, phone)) {
-      throw new ToolError(`Could not install ${appPath}: it needs iOS ${needs} (its deployment target) and this Simulator runs ${runtime}.`, `Build it with a deployment target of iOS ${phone} or earlier (IPHONEOS_DEPLOYMENT_TARGET), then install it again.`);
+      throw new ToolError(`Could not install ${hostPath(appPath)}: it needs iOS ${needs} (its deployment target) and this Simulator runs ${runtime}.`, `Build it with a deployment target of iOS ${phone} or earlier (IPHONEOS_DEPLOYMENT_TARGET), then install it again.`);
     }
-    throw new ToolError(`Could not install ${appPath}: ${(error as Error).message}`, "Check it is built for the Simulator (iphonesimulator), not a device.");
+    throw new ToolError(`Could not install ${hostPath(appPath)}: ${(error as Error).message}`, "Check it is built for the Simulator (iphonesimulator), not a device.");
   }
 }
 

@@ -6,9 +6,9 @@
 
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, statSync } from "node:fs";
-import { chmod, lstat, lutimes, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { createReadStream, createWriteStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { chmod, lstat, lutimes, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, statfs, unlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -18,6 +18,7 @@ import { closeEngines, engineCall, enginePath } from "./engine/native.ts";
 import { flattenFmp4, NoFramesError } from "./engine/fmp4.ts";
 import { cancelAllJobs } from "./engine/jobs.ts";
 import { listDevices, pickDevice } from "./engine/simctl.ts";
+import { namedPaths } from "./engine/host-paths.ts";
 import { heldDevice, stateDir } from "./engine/state.ts";
 import { describeTarget, parseStep } from "./act/steps.ts";
 import { normalizeRemote, SKIP_DIRS } from "./cloud/sync.ts";
@@ -44,8 +45,14 @@ let workspace: string | undefined;
 const syncs = new Map<string, Sync>();
 
 const invalid = (message: string) => Object.assign(new Error(message), { code: -32602 });
-/** A failed operation's words for the host: cut short, but a full workspace's whole answer (src/space.ts). */
-const failure = (error: Error) => ((error as { code?: unknown }).code === "workspace_full" ? error.message : error.message.slice(0, 300));
+/**
+ * A failed operation's words for the host, which NoMac may show the customer: without a path of this host (hostedText),
+ * cut short, but a full workspace's whole answer (src/space.ts).
+ */
+const failure = (error: Error) => {
+  const text = hostedText(error.message, false);
+  return (error as { code?: unknown }).code === "workspace_full" ? text : text.slice(0, 300);
+};
 const absolute = (value: unknown): value is string =>
   typeof value === "string" && value.startsWith("/") && !value.includes("\0") && !value.split("/").includes("..") && value.length <= 1024;
 const safePath = (path: unknown): path is string =>
@@ -280,18 +287,154 @@ async function write(sync: Sync, archive: Record<string, unknown> | undefined): 
   return { root, written: sync.missing.size, removed };
 }
 
-/** A hosted method; anything else is not one. */
 // ---- Answers and files ------------------------------------------------------------------------------------
 
 const FILE = /^file_[a-f0-9]{40}$/;
 const GET = /^get_[a-f0-9]{40}$/;
-// The latest files named in answers, by id; older ones are forgotten.
+// The latest files and folders named in answers, by id; older ones are forgotten.
 const KEEP_FILES = 500;
 const files = new Map<string, string>();
 
+const trimmed = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") : path);
+
 /** The folders whose files an answer may name: the workspace, the build cache and simulator-use's own. */
 function fileRoots(): string[] {
-  return [workspace, process.env.SIMULATOR_USE_CACHE_DIR, stateDir()].filter((r): r is string => typeof r === "string" && r.startsWith("/"));
+  return [workspace, process.env.SIMULATOR_USE_CACHE_DIR, stateDir()].filter((r): r is string => typeof r === "string" && r.startsWith("/")).map(trimmed);
+}
+
+/** A folder as an answer may write it: as given, and by its real path (/var is /private/var). */
+function forms(path: string): string[] {
+  try {
+    const real = realpathSync(path);
+    return real === path ? [path] : [path, real];
+  } catch {
+    return [path];
+  }
+}
+
+/** A folder of this host an answer's path can start in: links, whether its files and folders become ids. */
+type Root = { at: string; links: boolean; home?: true };
+
+/** The folders an answer may name, and the phone's user's home (the phone's own files, its temporary folder), longest first. */
+function hostRoots(): Root[] {
+  const roots: Root[] = fileRoots().flatMap(forms).map((at) => ({ at, links: true }));
+  const home = trimmed(homedir());
+  if (home.startsWith("/")) roots.push(...forms(home).map((at) => ({ at, links: false, home: true as const })));
+  // Never / itself: every path would be the host's.
+  return roots.filter((r) => r.at.length > 1).sort((a, b) => b.at.length - a.at.length);
+}
+
+/** A name's letters: a path that goes on with one of these (or a dot before one) has not ended. */
+const NAME_CHAR = /[\p{L}\p{N}_\-+@~]/u;
+const endsHere = (text: string, at: number) => {
+  const c = text[at];
+  return c === undefined || (!NAME_CHAR.test(c) && c !== "/" && !(c === "." && NAME_CHAR.test(text[at + 1] ?? "")));
+};
+
+/** Where a path in text ends at the latest: at a line's end, a quote or a bracket, and within 1024 characters (macOS's PATH_MAX). */
+function hardStop(text: string, start: number): number {
+  const max = Math.min(text.length, start + 1024);
+  for (let i = start; i < max; i++) if ("\n\r\t\0'\"`<>".includes(text[i]!)) return i;
+  return max;
+}
+
+const statOf = (path: string) => {
+  try {
+    return statSync(path, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+};
+
+/** The next place in text, from on, where a path in a host folder starts: the earliest, and there the longest folder. */
+function nextRoot(text: string, from: number, roots: Root[]): { index: number; root: Root } | undefined {
+  let best: { index: number; root: Root } | undefined;
+  for (const root of roots) {
+    let index = text.indexOf(root.at, from);
+    // The folder itself or a path in it, never a longer name that starts the same (/ws/cache2).
+    while (index >= 0 && text[index + root.at.length] !== "/" && !endsHere(text, index + root.at.length)) index = text.indexOf(root.at, index + 1);
+    if (index >= 0 && (!best || index < best.index)) best = { index, root };
+  }
+  return best;
+}
+
+/**
+ * Where the path at text[start] ends: the longest that a tool named as it wrote it (hostPath); else, folder by folder, the
+ * longest that is on this disk, so a name with spaces is whole; else, for one not (or no longer) here, where its name ends.
+ */
+function pathEnd(text: string, start: number, root: Root, named: string[]): number {
+  for (const path of named) if (path.length >= root.at.length && text.startsWith(path, start) && endsHere(text, start + path.length)) return start + path.length;
+  const limit = hardStop(text, start);
+  let end = start + root.at.length;
+  for (;;) {
+    if (text[end] !== "/") return end;
+    const slash = text.indexOf("/", end + 1);
+    if (slash < 0 || slash >= limit || !statOf(text.slice(start, slash))?.isDirectory()) break;
+    end = slash;
+  }
+  const next = text.indexOf("/", end + 1);
+  const stop = next >= 0 && next < limit ? next : limit;
+  for (let to = stop; to > end + 1; to--) if ((to === stop || endsHere(text, to)) && statOf(text.slice(start, to))) return to;
+  let to = end + 1;
+  while (to < limit && !/[\s()<>,;]/.test(text[to]!)) to++;
+  while (to > end + 1 && /[.:]/.test(text[to - 1]!)) to--;
+  return to;
+}
+
+const CHECKOUT = /^((?:prj|git|upload)_[a-f0-9]{32})(?:\/(.*))?$/s;
+
+/** A path in a project's folder in the workspace, relative to it as on the customer's own machine; the folder itself by its name. */
+function inCheckout(path: string): string | undefined {
+  if (!workspace) return undefined;
+  for (const at of forms(trimmed(workspace))) {
+    if (!path.startsWith(`${at}/src/`)) continue;
+    const m = CHECKOUT.exec(path.slice(at.length + "/src/".length));
+    return m ? m[2] || checkoutName(m[1]!) : undefined;
+  }
+  return undefined;
+}
+
+/** A project's folder as the customer knows it: a synced folder ".", a repository its own name, an upload "the upload". */
+function checkoutName(id: string): string {
+  if (id.startsWith("prj_")) return ".";
+  if (id.startsWith("upload_")) return "the upload";
+  try {
+    const url = /^\s*url\s*=\s*(\S+)\s*$/m.exec(readFileSync(join(srcRoot(), id, ".git", "config"), "utf8"))?.[1];
+    const name = url && gitUrl(url) ? repositoryName(url) : undefined;
+    if (name) return name;
+  } catch {
+    // No configuration (a fetch that failed): said plainly.
+  }
+  return "the repository";
+}
+
+/** A repository's name from its link: https://github.com/example/my-demo-app.git is my-demo-app. */
+export function repositoryName(url: string): string | undefined {
+  const last = new URL(url).pathname.split("/").filter(Boolean).pop()?.replace(/\.git$/, "");
+  return last && /^[A-Za-z0-9._-]{1,100}$/.test(last) ? last : undefined;
+}
+
+/** A file here, or a folder that is none of the host's own (a root, the workspace's src): what an id may name. */
+function linkable(path: string): "file" | "folder" | undefined {
+  // A link is followed here; get checks where it really is.
+  const st = statOf(path);
+  if (st?.isFile()) return "file";
+  if (!st?.isDirectory()) return undefined;
+  const own = [...fileRoots(), ...(workspace ? [join(trimmed(workspace), "src")] : [])].flatMap(forms);
+  return own.some((r) => r === path || r.startsWith(`${path}/`)) ? undefined : "folder";
+}
+
+/**
+ * The name after an id, so the download keeps it (file_<id>/build-1792758883520.log): as NoMac reads it, letters, digits,
+ * dot, dash and underscore, up to 120, not ending in a dot. A folder comes as a zip (tests-1792758883520.xcresult.zip).
+ */
+export function downloadName(name: string, kind: "file" | "folder"): string {
+  let safe = `${name}${kind === "folder" ? ".zip" : ""}`.replace(/[^A-Za-z0-9._-]+/g, "_");
+  if (safe.length > 120) {
+    const ext = /\.[A-Za-z0-9_-]{1,16}(?:\.zip)?$/.exec(safe)?.[0] ?? "";
+    safe = safe.slice(0, 120 - ext.length) + ext;
+  }
+  return safe.replace(/\.+$/, "") || "file";
 }
 
 function fileId(path: string): string {
@@ -302,34 +445,42 @@ function fileId(path: string): string {
   return id;
 }
 
-/** One answer text as NoMac's customer reads it (see hostedAnswer). */
-export function hostedText(text: string): string {
-  let out = text;
-  if (workspace) {
-    const src = `${workspace}/src/`;
-    // A path in a synced project reads relative to that project, as on the customer's own machine.
-    out = out.replace(new RegExp(`${escapeRegExp(src)}prj_[a-f0-9]{32}(/|\\b)`, "g"), (_m, slash: string) => (slash === "/" ? "" : "."));
-  }
-  const roots = fileRoots();
-  // Any other file of this host (a build log, a recording, saved logs) becomes an id NoMac turns into a link.
-  return out.replace(/\/[^\s'"`()<>,;]+/g, (candidate) => {
-    const path = candidate.replace(/[.:]+$/, "");
-    const trailing = candidate.slice(path.length);
-    if (!roots.some((root) => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`))) return candidate;
-    try {
-      if (!existsSync(path) || !statSync(path).isFile()) return candidate;
-    } catch {
-      return candidate;
-    }
-    // The name after the id, so the download keeps it: file_<id>/build-1792758883520.log.
-    return `${fileId(path)}/${basename(path)}${trailing}`;
-  });
+/**
+ * A path of this host as the customer reads it: in a project's folder relative to it; a file or folder an answer may
+ * name as an id NoMac turns into a link (when links); anything else without the host's folder: … for one of NoMac's,
+ * ~ for the phone user's home.
+ */
+function shown(path: string, root: Root, links: boolean): string {
+  const checkout = inCheckout(path);
+  if (checkout !== undefined) return checkout;
+  const kind = links && root.links ? linkable(path) : undefined;
+  if (kind) return `${fileId(path)}/${downloadName(basename(path), kind)}`;
+  return `${root.home ? "~" : "…"}${path.slice(root.at.length)}`;
 }
 
 /**
- * A tool's answer as a NoMac Simulator customer reads it (SIMULATOR_USE_HOSTED): paths in a synced project
- * relative to it, and this host's other files as file ids, which NoMac's API turns into download links
- * (simulator-use/get). The customer never reads a path of the host.
+ * One answer text as NoMac's customer reads it (see hostedAnswer): every path in a folder of this host rewritten
+ * (shown), found by the exact path a tool named (hostPath), else by what is on disk, never by where a space is.
+ * links: files and folders as ids, for a tool's answer; an operation's error for the host gets none.
+ */
+export function hostedText(text: string, links = true): string {
+  const roots = hostRoots();
+  const named = namedPaths();
+  let out = "";
+  let from = 0;
+  for (let next = nextRoot(text, 0, roots); next; next = nextRoot(text, from, roots)) {
+    // A path in the home folder only loses it, wherever the path ends (an app's log can name many): no walk on disk.
+    const end = next.root.home ? next.index + next.root.at.length : pathEnd(text, next.index, next.root, named);
+    out += text.slice(from, next.index) + shown(text.slice(next.index, end), next.root, links);
+    from = end;
+  }
+  return out + text.slice(from);
+}
+
+/**
+ * A tool's answer as a NoMac Simulator customer reads it (SIMULATOR_USE_HOSTED): paths in a synced project or a
+ * fetched repository relative to it, and this host's other files and folders as file ids, which NoMac's API turns into
+ * download links (simulator-use/get; a folder comes zipped). The customer never reads a path of the host.
  */
 export function hostedAnswer<T extends { content: unknown[] }>(result: T): T {
   return { ...result, content: result.content.map((c) => (c && typeof c === "object" && (c as { type?: unknown }).type === "text" ? { ...c, text: hostedText(String((c as { text?: unknown }).text ?? "")) } : c)) };
@@ -341,8 +492,9 @@ const KEEP_GETS = 100;
 const gets = new Map<string, Got>();
 
 /**
- * Uploads a file an answer named to a link NoMac signed (a presigned PUT), for its download link. Answers within
- * a few seconds, or that it runs (a recording takes longer): the same id answers its state, and starts nothing new.
+ * Uploads a file an answer named to a link NoMac signed (a presigned PUT), for its download link; a folder goes as a zip
+ * of it (zipped). Answers within a few seconds, or that it runs (a recording or a folder takes longer): the same id
+ * answers its state, and starts nothing new.
  */
 async function get(params: Record<string, unknown>): Promise<Got> {
   const { id, file, url } = params as { id: unknown; file: unknown; url: unknown };
@@ -350,11 +502,12 @@ async function get(params: Record<string, unknown>): Promise<Got> {
   let got = gets.get(id);
   if (!got) {
     const path = files.get(file);
-    if (!path || !(await insideRoots(path))) throw Object.assign(new Error("file_not_found"), { code: -32000 });
+    const kind = path ? await insideRoots(path) : undefined;
+    if (!path || !kind) throw Object.assign(new Error("file_not_found"), { code: -32000 });
     const started: Got = { state: "running" };
     gets.set(id, started);
     while (gets.size > KEEP_GETS) gets.delete(gets.keys().next().value!);
-    upload(path, url).then(
+    (kind === "folder" ? zipped(path, (zip) => upload(zip, url)) : upload(path, url)).then(
       (size) => Object.assign(started, { state: "done", size }),
       (error: Error) => Object.assign(started, { state: "failed", error: failure(error) }),
     );
@@ -365,14 +518,15 @@ async function get(params: Record<string, unknown>): Promise<Got> {
   return { ...got };
 }
 
-/** A file itself (never a link), whose real path is inside the folders an answer may name. */
-async function insideRoots(path: string): Promise<boolean> {
+/** A file or a folder itself (never a link), whose real path is inside the folders an answer may name. */
+async function insideRoots(path: string): Promise<"file" | "folder" | undefined> {
   const st = await lstat(path).catch(() => undefined);
-  if (!st?.isFile()) return false;
+  if (!st?.isFile() && !st?.isDirectory()) return undefined;
   const real = await realpath(path).catch(() => undefined);
-  if (!real) return false;
+  if (!real) return undefined;
   const roots = await Promise.all(fileRoots().map((root) => realpath(root).catch(() => undefined)));
-  return roots.some((root) => root !== undefined && real.startsWith(`${root}${sep}`));
+  if (!roots.some((root) => root !== undefined && real.startsWith(`${root}${sep}`))) return undefined;
+  return st.isFile() ? "file" : "folder";
 }
 
 /** Streams the file to the link, never whole in memory: as many bytes as it had when the upload began. */
@@ -383,6 +537,64 @@ async function upload(path: string, url: string): Promise<number> {
   await response.body?.cancel();
   if (!response.ok) throw new Error(`upload_failed: storage answered ${response.status}`);
   return size;
+}
+
+/** A folder goes as a zip of at most this much (an upload's own limit) and this many entries; a larger one is refused. */
+let FOLDER_MAX_BYTES = 2 * 1024 ** 3;
+const FOLDER_MAX_ENTRIES = 100_000;
+/** What the disk the zip is written to keeps free beside it: the phone lives there too. */
+const ZIP_SPARE_BYTES = 2 * 1024 ** 3;
+export const setFolderLimit = (bytes: number) => (FOLDER_MAX_BYTES = bytes);
+
+type Pack = { ready: Promise<{ dir: string; zip: string }>; users: number };
+// The zips being made or sent, by folder: a second get of a folder while its zip is made (a link opened twice) waits for it.
+const packs = new Map<string, Pack>();
+
+/** use, given a zip of folder, made once for the gets that want it at the same time and deleted after the last. */
+async function zipped<T>(folder: string, use: (zip: string) => Promise<T>): Promise<T> {
+  let pack = packs.get(folder);
+  if (!pack) {
+    pack = { ready: zipFolder(folder), users: 0 };
+    packs.set(folder, pack);
+  }
+  pack.users++;
+  try {
+    return await use((await pack.ready).zip);
+  } finally {
+    if (--pack.users === 0) {
+      packs.delete(folder);
+      await pack.ready.then(({ dir }) => rm(dir, { recursive: true, force: true }), () => undefined);
+    }
+  }
+}
+
+/**
+ * A folder as a zip that unpacks to the folder itself (an .xcresult opens in Xcode, or xcresulttool, once unzipped):
+ * ditto, which stores a link as a link and never what it points at, without macOS's metadata (no __MACOSX folder), in
+ * this user's temporary folder. Refused when larger than FOLDER_MAX_BYTES or when that disk has no room for it.
+ */
+async function zipFolder(folder: string): Promise<{ dir: string; zip: string }> {
+  let bytes = 0;
+  let entries = 0;
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (++entries > FOLDER_MAX_ENTRIES) throw new Error(`folder_too_large: more than ${FOLDER_MAX_ENTRIES} files`);
+      if (entry.isDirectory()) await walk(join(dir, entry.name));
+      else if (entry.isFile() && (bytes += (await lstat(join(dir, entry.name))).size) > FOLDER_MAX_BYTES) throw new Error(`folder_too_large: more than ${Math.round(FOLDER_MAX_BYTES / 1024 ** 2)} MiB`);
+    }
+  };
+  await walk(folder);
+  const disk = await statfs(tmpdir());
+  if (disk.bavail * disk.bsize < bytes + ZIP_SPARE_BYTES) throw new Error("no_room: the folder's zip does not fit beside the phone");
+  const dir = await mkdtemp(join(tmpdir(), "simulator-use-zip-"));
+  const zip = join(dir, "folder.zip");
+  try {
+    await run("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--noextattr", "--noacl", "--keepParent", folder, zip], { timeoutMs: 10 * 60_000 });
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+  return { dir, zip };
 }
 
 // ---- A project from a git link ----------------------------------------------------------------------------
@@ -1156,8 +1368,7 @@ async function warm(params: Record<string, unknown>): Promise<{ ok: boolean; ms:
   return warming;
 }
 
-const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
+/** A hosted method; anything else is not one. */
 export async function hosted(method: string, params: Record<string, unknown>): Promise<unknown> {
   switch (method) {
     case "simulator-use/configure":

@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 
+import { hostPath } from "../engine/host-paths.ts";
 import { elapsed, getJob, sinceEnded, waitFor } from "../engine/jobs.ts";
 import { ToolError } from "../errors.ts";
 import type { Tool } from "./types.ts";
@@ -45,7 +46,7 @@ export const jobStatus: Tool = {
     }
     const tail = job.tail.slice(-5).join("\n");
     return {
-      text: `${job.title}: ${job.step}, ${elapsed(job)} so far (${job.id}).${tail ? `\nLast lines:\n${tail}` : ""}${job.log ? `\nFull log: ${job.log}` : ""}\nNext: job_status again, or job_cancel.`,
+      text: `${job.title}: ${job.step}, ${elapsed(job)} so far (${job.id}).${tail ? `\nLast lines:\n${tail}` : ""}${job.log ? `\nFull log: ${hostPath(job.log)}` : ""}\nNext: job_status again, or job_cancel.`,
     };
   },
 };

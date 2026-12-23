@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { ToolError } from "../errors.ts";
 import { simctlAction } from "./apps.ts";
+import { hostPath } from "./host-paths.ts";
 
 /**
  * StoreKit Testing without Xcode: a .storekit file applied to an app on a phone, as Xcode's Run does, so the app's
@@ -39,7 +40,7 @@ export async function applyStoreKit(udid: string, bundleId: string, path: string
   const helper = storeKitHelper();
   if (!helper) throw new ToolError("This simulator-use has no StoreKit helper.", "Install simulator-use from npm (npx -y simulator-use@latest), which has it.");
   const problem = storeKitProblem(path);
-  if (problem) throw new ToolError(`${path}: ${problem}.`, "Pass the .storekit file the app's scheme would use.");
+  if (problem) throw new ToolError(`${hostPath(path)}: ${problem}.`, "Pass the .storekit file the app's scheme would use.");
   // The first program a newly booted phone runs can take most of a minute.
   await simctlAction(["spawn", udid, helper, "apply", bundleId, path], "apply the StoreKit configuration", 90_000);
 }

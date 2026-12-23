@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { appInfo, BUNDLE_ID, consoleFile, streamFile } from "../engine/apps.ts";
+import { hostPath } from "../engine/host-paths.ts";
 import { cleanConsole, crashReports, homeReports, hostCrashReports, streamedLines, systemLog, type LogLine } from "../engine/logs.ts";
 import { listDevices, pickDevice } from "../engine/simctl.ts";
 import { currentApp, deviceDir, heldDevice } from "../engine/state.ts";
@@ -76,7 +77,7 @@ export const appLogs: Tool = {
       if (!crashes.length) {
         return { text: `No crash report for ${bundleId} on ${device.name} in the last hour. macOS writes one up to a minute after a crash (44 s measured).${unread}${output}\nNext: if the app just crashed, call app_logs {crashes: true} again in 30 s.` };
       }
-      return { text: crashes.map((c) => [`crash at ${c.time} (${c.file})`, ...c.summary].join("\n")).join("\n\n") + output };
+      return { text: crashes.map((c) => [`crash at ${c.time} (${hostPath(c.file)})`, ...c.summary].join("\n")).join("\n\n") + output };
     }
 
     const grep = (args.grep as string | undefined)?.toLowerCase();

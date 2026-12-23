@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { screenshot, screenshotFile } from "../engine/axe.ts";
+import { hostPath } from "../engine/host-paths.ts";
 import { listDevices, pickDevice } from "../engine/simctl.ts";
 import { heldDevice, stateDir } from "../engine/state.ts";
 import { readScreen } from "../look/read.ts";
@@ -64,7 +65,7 @@ export const uiLook: Tool = {
     if (args.full) {
       const file = join(dir, `tree-${device.udid.slice(0, 8)}-${Date.now()}.json`);
       await writeFile(file, JSON.stringify(tree, null, 1));
-      text += `\nfull tree: ${file}`;
+      text += `\nfull tree: ${hostPath(file)}`;
     }
     if (!args.screenshot && !args.screenshot_file) return { text };
     // The whole screen, sized to its points: for an app in a window, the window is only part of it.
@@ -74,7 +75,7 @@ export const uiLook: Tool = {
     if (args.screenshot_file) {
       const file = join(dir, `screen-${device.udid.slice(0, 8)}-${Date.now()}.png`);
       await screenshotFile(device.udid, file);
-      text += `\nscreenshot file: ${file}`;
+      text += `\nscreenshot file: ${hostPath(file)}`;
     }
     return args.screenshot ? { text, image: { data: jpeg, mimeType: "image/jpeg" } } : { text };
   },

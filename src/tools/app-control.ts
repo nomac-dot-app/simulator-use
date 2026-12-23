@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, isAbsolute, resolve as resolvePath } from "node:path";
 
 import { appInfo, BUNDLE_ID, bundleIdOf, install, launchWords, sendPush, simctlAction, stopLogStream } from "../engine/apps.ts";
+import { hostPath } from "../engine/host-paths.ts";
 import { listDevices, pickDevice } from "../engine/simctl.ts";
 import { engineCall, hasEngine } from "../engine/native.ts";
 import { currentApp, heldDevice, setCurrentApp, setDeviceTimeZone } from "../engine/state.ts";
@@ -227,7 +228,7 @@ export const appControl: Tool = {
         }
         const file = await storeKitFile(value!.trim());
         await applyStoreKit(device.udid, bundleId!, file);
-        return { text: `${bundleId} now uses ${file} for StoreKit: its products, purchases and subscriptions are local (StoreKit Testing), with no Apple Account, until the app is removed. Purchases complete without iOS's purchase sheet. Launch or relaunch it so it loads them: app_control {action: "launch"}.` };
+        return { text: `${bundleId} now uses ${hostPath(file)} for StoreKit: its products, purchases and subscriptions are local (StoreKit Testing), with no Apple Account, until the app is removed. Purchases complete without iOS's purchase sheet. Launch or relaunch it so it loads them: app_control {action: "launch"}.` };
       }
       case "appearance": {
         const mode = value!.trim().toLowerCase();
