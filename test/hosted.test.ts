@@ -46,7 +46,8 @@ test("the sync writes only what the workspace lacks, sets every mtime, and remov
   const first = await sync({ "App/App.swift": "let a = 1\n", "App/Info.plist": "<plist/>", "run.sh": "echo hi\n" });
   assert.deepEqual(first.missing.sort(), ["App/App.swift", "App/Info.plist", "run.sh"]);
   assert.equal(first.placed.state, "done");
-  assert.equal(first.placed.root, root);
+  // The project's folder as NoMac's API answers it: relative to the workspace's src, never the host's path.
+  assert.equal(first.placed.root, project);
   assert.equal(readFileSync(join(root, "App/App.swift"), "utf8"), "let a = 1\n");
   assert.equal(statSync(join(root, "App/App.swift")).mtimeMs, 1_761_100_000_000);
   assert.equal(statSync(join(root, "run.sh")).mode & 0o777, 0o755);
@@ -338,7 +339,7 @@ test("a sync, an upload and a download never act through a link left where a fol
     const sha256 = createHash("sha256").update(data).digest("hex");
     const one = await fetchOnce("a", sha256);
     assert.equal(one.state, "done", String(one.error));
-    const uploadRoot = String(one.root);
+    const uploadRoot = join(workspace, "src", String(one.root));
     rmSync(join(uploadRoot, "Sources"), { recursive: true });
     symlinkSync(outside, join(uploadRoot, "Sources"));
     writeFileSync(join(project2, "Sources/A.swift"), "let a = 2\n");
@@ -397,8 +398,8 @@ test("an uploaded project or .app is unpacked into the workspace, only what diff
     const one = await fetchOnce("1", first.sha256);
     assert.equal(one.state, "done", String(one.error));
     assert.equal(one.written, 2);
-    const root = String(one.root);
-    assert.match(root, /\/src\/upload_[a-f0-9]{32}$/);
+    assert.match(String(one.root), /^upload_[a-f0-9]{32}$/);
+    const root = join(workspace, "src", String(one.root));
     mkdirSync(join(root, "DerivedData"));
     writeFileSync(join(root, "DerivedData/kept.o"), "x");
     const before = statSync(join(root, "Sources/A.swift")).mtimeMs;
@@ -440,7 +441,7 @@ test("an uploaded project or .app is unpacked into the workspace, only what diff
     body = readFileSync(zip);
     const app = await fetchOnce("4", createHash("sha256").update(body).digest("hex"), "demo-app");
     assert.equal(app.state, "done", String(app.error));
-    assert.match(String(app.app), /\/src\/upload_[a-f0-9]{32}\/Demo\.app$/);
+    assert.match(String(app.app), /^upload_[a-f0-9]{32}\/Demo\.app$/);
   } finally {
     globalThis.fetch = realFetch;
   }

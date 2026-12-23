@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { chmod, lstat, lutimes, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, statfs, unlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
@@ -99,6 +99,30 @@ const srcRoot = () => {
 };
 const indexFile = (project: string) => join(srcRoot(), ".nomac-sync", `${project}.json`);
 
+/**
+ * A project's folder, and a .app in it, as NoMac's API answers them (sync, clone, fetch): relative to the workspace's src
+ * (git_…, upload_…/Demo.app), never a path of the host. The tools take them back as they are (hostedArgs).
+ */
+function handles<T extends { root: string; app?: string }>(result: T): T {
+  const src = srcRoot();
+  return { ...result, root: relative(src, result.root), ...(result.app ? { app: relative(src, result.app) } : {}) };
+}
+
+// The arguments a tool takes a path in the workspace in: a project, an app to install, a .storekit file.
+const PATH_ARGS: Record<string, string[]> = { app_run: ["path"], tests_run: ["path"], app_control: ["app", "value"] };
+
+/**
+ * A tool's arguments on NoMac's host: a path as NoMac's API answers one (a project's folder, git_…, upload_… or prj_…,
+ * or a folder or file in it) is that path in the workspace; any other argument stays as it is.
+ */
+export function hostedArgs(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  const keys = PATH_ARGS[name];
+  if (!keys || !workspace) return args;
+  const out = { ...args };
+  for (const key of keys) if (typeof out[key] === "string" && CHECKOUT.test(out[key])) out[key] = join(srcRoot(), out[key]);
+  return out;
+}
+
 async function readIndex(project: string): Promise<Record<string, Indexed>> {
   try {
     return JSON.parse(await readFile(indexFile(project), "utf8")) as Record<string, Indexed>;
@@ -157,7 +181,7 @@ async function place(params: Record<string, unknown>): Promise<Placed> {
     const placed = sync.place;
     // A sync that runs out of room clears what may go and writes again (src/space.ts).
     withRoom("sync", () => write(sync, params.archive as Record<string, unknown> | undefined)).then(
-      (result) => Object.assign(placed, { state: "done" }, result),
+      (result) => Object.assign(placed, { state: "done" }, handles(result)),
       (error: Error) => Object.assign(placed, { state: "failed", error: failure(error) }),
     );
   }
@@ -727,7 +751,7 @@ async function clone(params: Record<string, unknown>): Promise<Cloned> {
     clones.set(id, started);
     while (clones.size > KEEP_CLONES) clones.delete(clones.keys().next().value!);
     withRoom("clone", () => fetchRepository(url, ref as string | undefined, token as string | undefined)).then(
-      (result) => Object.assign(started, { state: "done" }, result),
+      (result) => Object.assign(started, { state: "done" }, handles(result)),
       (error: Error) => Object.assign(started, { state: "failed", error: failure(error) }),
     );
     job = started;
@@ -866,7 +890,7 @@ async function fetchUpload(params: Record<string, unknown>): Promise<Fetched> {
     // The October 31 upload that found no room: room is made first, and an unpack that still runs out of it clears
     // what may go and unpacks again (src/space.ts).
     withRoom("upload", () => unpackUpload(url, sha256, (name as string | undefined) ?? "upload")).then(
-      (result) => Object.assign(started, { state: "done" }, result),
+      (result) => Object.assign(started, { state: "done" }, handles(result)),
       (error: Error) => Object.assign(started, { state: "failed", error: failure(error) }),
     );
     job = started;

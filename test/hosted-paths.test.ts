@@ -13,7 +13,7 @@ import { listDevices } from "../src/engine/simctl.ts";
 import { setCurrentApp } from "../src/engine/state.ts";
 import { findProject, formatIssue } from "../src/engine/xcode.ts";
 import { ToolError } from "../src/errors.ts";
-import { downloadName, hosted, hostedAnswer, hostedText, repositoryName, setAnswerWithin, setFolderLimit } from "../src/hosted.ts";
+import { downloadName, hosted, hostedAnswer, hostedArgs, hostedText, repositoryName, setAnswerWithin, setFolderLimit } from "../src/hosted.ts";
 import { callTool, toContent } from "../src/registry.ts";
 
 /**
@@ -34,7 +34,10 @@ const roots = [workspace, cache, state, home, base];
 
 /** Every text an answer has, as NoMac's customer reads it (hostedAnswer). */
 const read = (result: { content: unknown[] }) => hostedAnswer(result).content.map((c) => String((c as { text?: unknown }).text ?? "")).join("\n");
-const answer = async (tool: string, args: Record<string, unknown> = {}) => read(toContent(await callTool(tool, args, { waitForJobs: true })));
+/** A tool's call as a hosted server makes it (src/mcp.ts): its paths as NoMac's API answered them, its answer as the customer reads it. */
+const answer = async (tool: string, args: Record<string, unknown> = {}) => read(toContent(await callTool(tool, hostedArgs(tool, args), { waitForJobs: true })));
+/** The repository's folder as NoMac's API answers it (sync/git's root). */
+const handle = `git_${"a".repeat(32)}`;
 
 /** No folder of the host survives in a text, nor any part of one cut where a space was, nor any user's in /var/folders. */
 function noHostPath(text: string, what: string) {
@@ -118,13 +121,13 @@ async function onTheHost(work: () => Promise<void>, env: Record<string, string> 
 test("a hosted phone's tools name no folder of the host, spaces and all", { skip: process.platform !== "darwin", timeout: 60_000 }, async () => {
   await onTheHost(async () => {
     // The customer's case: failing tests, whose result bundle is a folder in a build cache named after the project.
-    const tests = await answer("tests_run", { path: checkout });
+    const tests = await answer("tests_run", { path: handle });
     noHostPath(tests, "tests_run");
     assert.match(tests, /^Tests failed: 1 passed, 1 failed \(2 in [\d.]+ s\)\. Result bundle: file_[a-f0-9]{40}\/tests-\d+\.xcresult\.zip\n/);
     assert.match(tests, /My Demo AppTests\/LoginTests\/testLogin\(\): My Demo AppTests\/LoginTests\.swift:1: XCTAssertEqual failed/);
 
     // A build that failed: its log (in that folder too) a link, the project's errors relative to it, a package's a link.
-    const run = await answer("app_run", { path: checkout });
+    const run = await answer("app_run", { path: handle });
     noHostPath(run, "app_run");
     assert.match(run, /Full log: file_[a-f0-9]{40}\/build-\d+\.log\n/);
     assert.match(run, /^My Demo App\/ContentView\.swift:1:9: error: cannot find 'undefinedName' in scope$/m);
@@ -375,6 +378,21 @@ test("an operation's error for the host names no path of it either, and makes no
     noHostPath(String(placed.error), "place");
     assert.match(String(placed.error), /^E\w+: .*'\.'$/);
     assert.equal(hostedText(`kept at ${join(state, "crash-reports")}`, false), "kept at …/crash-reports");
+  });
+});
+
+test("a path as NoMac's API answers it is the workspace's, only where a tool takes a path in it", { skip: process.platform !== "darwin" }, async () => {
+  await onTheHost(async () => {
+    const src = join(workspace, "src");
+    const upload = `upload_${"c".repeat(32)}`;
+    assert.deepEqual(hostedArgs("app_run", { path: handle, scheme: "My Demo App" }), { path: checkout, scheme: "My Demo App" });
+    assert.deepEqual(hostedArgs("tests_run", { path: `${handle}/My Demo App` }), { path: join(checkout, "My Demo App") });
+    assert.deepEqual(hostedArgs("app_control", { action: "install", app: `${upload}/Demo.app` }), { action: "install", app: join(src, upload, "Demo.app") });
+    assert.deepEqual(hostedArgs("app_control", { action: "storekit", value: `${handle}/My Demo App/Products.storekit` }), { action: "storekit", value: join(checkout, "My Demo App", "Products.storekit") });
+    // Anything else stays as it was sent: an absolute path, a folder by another name, a bundle id, typed text.
+    for (const [tool, args] of [["app_run", { path: checkout }], ["app_run", { path: "My Demo App" }], ["app_logs", { app: handle }], ["ui_act", { text: handle }], ["app_control", { action: "launch", app: "com.example.mydemo" }]] as const) {
+      assert.deepEqual(hostedArgs(tool, args), args, `${tool} ${JSON.stringify(args)}`);
+    }
   });
 });
 

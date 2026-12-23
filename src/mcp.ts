@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 
 import { cancelAllJobs } from "./engine/jobs.ts";
 import { hostAnswer, setHostOffers, setHostOutput } from "./host.ts";
-import { hosted, hostedAnswer, noteCall } from "./hosted.ts";
+import { hosted, hostedAnswer, hostedArgs, noteCall } from "./hosted.ts";
 import { callTool, INSTRUCTIONS, toContent, TOOLS, VERSION } from "./registry.ts";
 import { setting } from "./settings.ts";
 import { setNotifier } from "./space.ts";
@@ -45,8 +45,9 @@ async function result(method: string, params: Record<string, unknown>, stateless
       const name = typeof params.name === "string" ? params.name : "";
       const args = params.arguments && typeof params.arguments === "object" ? (params.arguments as Record<string, unknown>) : {};
       const started = Date.now();
-      const out = toContent(await callTool(name, args));
-      // On NoMac Simulator's host the customer never reads a path of the host, and the replay lists the call (src/hosted.ts).
+      // On NoMac Simulator's host a project's path comes as NoMac's API answered it, relative to the workspace (src/hosted.ts).
+      const out = toContent(await callTool(name, setting("HOSTED") ? hostedArgs(name, args) : args));
+      // There the customer never reads a path of the host, and the replay lists the call as it was made (src/hosted.ts).
       if (!setting("HOSTED")) return out;
       noteCall(name, args, started, out);
       return hostedAnswer(out);
