@@ -812,8 +812,24 @@ func rawHit(_ simulator: FBSimulator, _ x: Double, _ y: Double) async -> [String
   defer { element.close() }
   return (try? element.serialize(with: FBAccessibilityRequestOptions(nestedFormat: false, keys: outputKeys)).elements).map(withDefaults) as? [String: Any]
 }
+/** Whether a process is SpringBoard (the Home screen, the App Switcher, iOS's own alerts), by pid, remembered. */
+var springBoardPids: [Int: Bool] = [:]
+func isSpringBoard(_ pid: Int) -> Bool {
+  guard pid > 0 else { return false }
+  if let known = springBoardPids[pid] { return known }
+  let name = processName(pid)
+  guard !name.isEmpty else { return false }
+  springBoardPids[pid] = name == "SpringBoard"
+  return name == "SpringBoard"
+}
+/** A hit's answer as drawn: on a foldable's turned screen SpringBoard answers in the panel's unturned points (Folds.swift). */
+func springBoardDrawn(_ found: Any) -> Any {
+  guard screenGeometry.turned, let one = (found as? [String: Any]) ?? (found as? [[String: Any]])?.first, isSpringBoard(intValue(one["pid"]) ?? -1) else { return found }
+  return drawnElement(found, .unturned, screenGeometry)
+}
 /** A hit at a screen point, in screen points: inside a measured window its frames are the app's own, and are placed. */
 func onScreen(_ found: Any, at point: CGPoint) -> Any {
+  let found = springBoardDrawn(found)
   if !lastHosted.isEmpty, let one = (found as? [String: Any]) ?? (found as? [[String: Any]])?.first, let there = hostedOnScreen(one) { return found is [Any] ? [there] : there }
   guard let last = lastPlacement, let p = last.placement, !p.isIdentity, p.rect(last.app).insetBy(dx: -1, dy: -1).contains(point) else { return found }
   if let list = found as? [[String: Any]] { return list.map { placed($0, p) } }
@@ -1128,6 +1144,18 @@ func readFrontmostOnce(_ simulator: FBSimulator, keys: Set<FBAXKeys>, nested: Bo
         }
       }
       lastFrontPid = intValue((tree as? [[String: Any]])?.first?["pid"]) ?? -1
+      // A foldable's SpringBoard: one process with windows on both screens (Folds.swift).
+      if let screens, screens.foldable, isSpringBoard(lastFrontPid) {
+        let others = screens.slots.filter { $0 !== screens.applied }.map(\.geometry)
+        let started = Date()
+        let folded = await foldedSpringBoard(tree, inUse: screenGeometry, others: others) { point in
+          (await rawHit(simulator, Double(point.x), Double(point.y))).map(springBoardDrawn) as? [String: Any]
+        }
+        tree = folded.tree
+        var report = folded.report.dictionary
+        report["ms"] = ms(started)
+        lastReadReport["springboard"] = report
+      }
       tree = await onScreen(simulator, tree)
       if hostedOn && readRemote == nil { tree = await withHostedScreens(simulator, tree, keys: keys) } else { lastHosted = [:] }
       if webScanOn { tree = await withWebContent(simulator, tree) }
