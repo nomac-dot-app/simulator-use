@@ -1979,6 +1979,12 @@ func streamScreens(_ req: [String: Any], _ t0: Date, _ answer: inout [String: An
  * after a close or an open; see Screens.followSwitch), for the next read of the report to say the same, and for the
  * screen's picture to settle. Input in this engine waits meanwhile (its requests run one at a time); other engines
  * refuse it while the screens change. Typed errors: unsupported, busy, boot_changed, timeout, unavailable.
+ *
+ * Measured December 24, 2026: in a Mac's virtual machine (the Duo's runtime downloaded there, a new phone), closing
+ * from the Home screen timed out 3 of 3 (the outer screen never came into use, and the display report stayed unsteady
+ * until the next fold) while closing from inside an app took 4.5 s; that Mac drew the Home screen without its wallpaper
+ * and its widgets blank, likely for want of the graphics the Mac itself has. On a phone on a Mac itself the same close
+ * from the Home screen took 4.5 to 4.8 s, 3 of 3. Folds are measured on a Mac itself, never in a virtual machine.
  */
 @MainActor
 func fold(_ simulator: FBSimulator, _ req: [String: Any], _ answer: inout [String: Any]) async throws {
