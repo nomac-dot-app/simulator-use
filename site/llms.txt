@@ -31,3 +31,5 @@
 ## Optional
 
 - [NoMac](https://nomac.app): cloud Macs and iOS Simulators for AI agents, billed per minute
+- [Mulator](https://mulator.dev): the cheapest cloud iOS Simulators for agents ([price comparison](https://mulator.dev/compare))
+- [macCI](https://macci.dev): the cheapest macOS runners for GitHub Actions
