@@ -79,6 +79,19 @@ for one screen (caret zones, the window's place, the web scan, the kept read) is
   screen on one canvas that holds any of them (2852x2852 on a Duo at full size), centered, with one encoder from start
   to end, so the file is one movie. Every descriptor past stderr is closed in any process the engine starts.
 
+## An app turned on a one-screen phone
+
+An iPhone app can turn itself to landscape (`requestGeometryUpdate`, or landscape alone in its Info.plist) while the
+phone stays upright (`Turn.swift`). Measured December 25, 2026 on iOS 27.2's iPhone 17 Pro: the panel stays upright
+and the app is drawn turned on it; the app's root, its windows and every element are in its own turned points
+(874x402); a hit test takes the panel's upright points; the guest's display report and the host's UI orientation both
+say the turn. So the engine treats it as a Duo's turned screen: when the app's root is the panel across it asks the
+host's word and checks it with hit tests (each element answers where the turn puts it, six at most per turn), gives
+the screen that turn, and from then on reads, the agent's points, taps, drags and screenshots are as the app is drawn,
+each finger turned to the panel's points on its way. One hit per read checks the turn holds; an upright root drops it.
+Where neither the hits nor the host tell, the read is as before (a window that could not be placed). The live view and
+a recording are not turned: their engines never read, and the person sees the panel as it is.
+
 Measured October 21, 2026 on an Apple M6 Mac mini (iOS 27.0 runtime), against AXe 1.8.0 with one process per call:
 
 | | AXe per call | engine |

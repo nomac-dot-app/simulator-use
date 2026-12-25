@@ -323,6 +323,17 @@ final class Screens {
     return true
   }
 
+  /**
+   * A one-screen phone whose app is drawn turned (Turn.swift): its screen takes the app's turn (0 when upright again), as
+   * a Duo's takes the guest's, and starts afresh (its caret zones, web scan and window were measured the other way).
+   */
+  func turnApp(_ turn: Int) {
+    guard !foldable, applied.geometry.rotation != turn else { return }
+    applied.geometry.rotation = turn; resolvedRotation = turn
+    applied.lastPlacement = nil; applied.lastWebScan = nil; applied.caretZones = []
+    activate(applied)
+  }
+
   /** Before each piece of input: the screen it was aimed at is still the one in use, and nothing is changing. */
   func inputAllowed(aimedAt slot: ScreenSlot, generation seen: Int) -> ScreenError? {
     guard foldable else { return nil }

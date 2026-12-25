@@ -30,6 +30,11 @@ export type AxNode = {
   /** On the app's root, beside placement: the whole screen in points (the app's root is its window). */
   display?: { width: number; height: number };
   /**
+   * On the app's root, from the engine: the app is drawn turned on an upright phone (90 or 270 degrees: an iPhone app
+   * that turned itself to landscape), and its frames, the screen, taps and screenshots are all as it is drawn.
+   */
+  turned?: number;
+  /**
    * On a dimming view (the view iOS lays over the screen behind a sheet or a popover), from the engine's hit tests: whether
    * a touch beside what was presented reaches nothing of the screen behind it.
    */
@@ -86,6 +91,8 @@ export type Snapshot = {
   window?: { scale: number } | "unknown";
   /** The whole screen in points, when the app is in a window (screen is then the window). */
   display?: { width: number; height: number };
+  /** The app is drawn turned to landscape on an upright phone (the engine's turn, 90 or 270). */
+  turned?: number;
 };
 
 /** UIKit's keyboard, its suggestion bar and the view holding both: shown to the agent as one line. */
@@ -413,6 +420,7 @@ export function snapshot(tree: AxNode | AxNode[]): Snapshot {
     ...(front.modal ? { modal: front.modal } : {}),
     ...(app.placement === "unknown" ? { window: "unknown" as const } : app.placement ? { window: { scale: app.placement.scale } } : {}),
     ...(app.display ? { display: app.display } : {}),
+    ...(app.turned ? { turned: app.turned } : {}),
   };
   const nodes = front.nodes;
   if (front.layer) {
@@ -644,6 +652,7 @@ export function render(snap: Snapshot, options: RenderOptions = {}): string {
     const { x, y, width, height } = snap.screen, scale = Math.round(snap.window.scale * 100) / 100;
     lines.push(`This app is in a window at x ${Math.round(x)} to ${Math.round(x + width)}, y ${Math.round(y)} to ${Math.round(y + height)}${scale === 1 ? "" : `, drawn ${scale} times its size`} (an iPhone app on an iPad): positions are the screen's points, as in a screenshot.`);
   }
+  if (snap.turned) lines.push("This app is turned to landscape on an upright phone: positions are as the app is drawn, as in a screenshot.");
   if (snap.modal === "alert") lines.push("An alert is in front: answer it with one of its buttons.");
   else if (snap.modal === "screen") lines.push("Something is in front (a sheet, menu or full-screen view); the screen behind it is not listed.");
   const max = options.maxLines ?? 150;

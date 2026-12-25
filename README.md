@@ -201,7 +201,7 @@ $ simulator-use call ui_look '{"find":"Sign In"}'
 ## What it can't do yet
 
 - Read in-app browsers (`SFSafariViewController`), another site's frame inside a page, Flutter or game canvases: it says so, and a screenshot plus tap by point works. A web view in an app that something other than simulator-use launched is read point by point, as before.
-- Real devices, Android, rotating to landscape, pinch and multi-touch.
+- Real devices, Android, rotating the phone to landscape (an app that turns itself to landscape is read and tapped as it is drawn), pinch and multi-touch.
 - Reading text an app hides from accessibility: some React Native apps set a test id as the label, and the read says when labels look like that.
 
 ## Install

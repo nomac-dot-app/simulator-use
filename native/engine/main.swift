@@ -271,6 +271,12 @@ func pointElement(_ simulator: FBSimulator, _ point: CGPoint, reload: Bool = fal
     if reload { forceBootstrap = true }
     return try await simulator.accessibilityElement(atNativePoint: slot.geometry.nativePoint(point), displayID: slot.id)
   }
+  // A one-screen phone whose app is turned (Turn.swift): the point on the panel's own upright points.
+  return try await panelElement(simulator, screenGeometry.turned ? screenGeometry.nativePoint(point) : point, reload: reload)
+}
+/** The element at a point of a one-screen phone's panel, its own upright points. */
+@MainActor
+func panelElement(_ simulator: FBSimulator, _ point: CGPoint, reload: Bool = false) async throws -> FBAccessibilityElement {
   switch readPath {
   case .session:
     if reload { forceBootstrap = true }
@@ -812,6 +818,13 @@ func rawHit(_ simulator: FBSimulator, _ x: Double, _ y: Double) async -> [String
   defer { element.close() }
   return (try? element.serialize(with: FBAccessibilityRequestOptions(nestedFormat: false, keys: outputKeys)).elements).map(withDefaults) as? [String: Any]
 }
+/** The element at a point of a one-screen phone's panel (its own upright points) as its app reports it, or nil. */
+@MainActor
+func panelHit(_ simulator: FBSimulator, _ point: CGPoint) async -> [String: Any]? {
+  guard let element = try? await panelElement(simulator, point) else { return nil }
+  defer { element.close() }
+  return (try? element.serialize(with: FBAccessibilityRequestOptions(nestedFormat: false, keys: outputKeys)).elements).map(withDefaults) as? [String: Any]
+}
 /** Whether a process is SpringBoard (the Home screen, the App Switcher, iOS's own alerts), by pid, remembered. */
 var springBoardPids: [Int: Bool] = [:]
 func isSpringBoard(_ pid: Int) -> Bool {
@@ -930,6 +943,57 @@ func turnedRoot(_ tree: Any) -> Any {
   if root["AXFrame"] != nil { roots[0]["AXFrame"] = NSStringFromRect(drawn) }
   return roots
 }
+/** The turn last found on a one-screen phone: the app (pid) whose root had this frame, its turn (0: none found), and when. */
+var lastTurn: (pid: Int, app: CGRect, turn: Int, at: Date)? = nil
+
+/**
+ * A one-screen phone's app turned on its upright panel (Turn.swift): the screen takes the app's turn, as a Duo's inner
+ * screen takes the guest's, so the read, the agent's points, taps and screenshots are all as the app is drawn. The turn
+ * is found when the app's root is the panel across (the host's word and a few hits), checked with one hit on each read
+ * after, and dropped as soon as the root is upright again. Where nothing tells, the screen stays upright, the read goes
+ * on as for an app in a window that could not be placed, and the turn is looked for again after unplacedRetry.
+ */
+@MainActor
+func followTurn(_ simulator: FBSimulator, _ tree: Any) async -> Any {
+  guard let screens, !screens.foldable, let root = (tree as? [[String: Any]])?.first, let app = frameOf(root), let pid = intValue(root["pid"]) else { return tree }
+  let panel = turned(screens.applied.geometry, 0)
+  let turns = appTurns(app: app, upright: panel.points)
+  var turn = 0
+  if !turns.isEmpty {
+    // A hit takes 2 to 3 ms on a warm phone (880 in 2 to 2.3 s), seconds right after a boot: past 3 s none is asked,
+    // and the host's word decides.
+    var hits = 0
+    let deadline = Date().addingTimeInterval(3)
+    let hit = { (p: CGPoint) -> [String: Any]? in
+      guard Date() < deadline else { return nil }
+      hits += 1
+      return await panelHit(simulator, p)
+    }
+    let last = lastTurn.flatMap { $0.pid == pid && $0.app == app ? $0 : nil }
+    if let last, last.turn == 0, Date().timeIntervalSince(last.at) < unplacedRetry {
+      turn = 0
+    } else if let last, last.turn != 0,
+              await stillTurned(root, app: app, panel: turned(panel, last.turn), host: { await hostTurn(simulator) }, hit: hit) {
+      turn = last.turn
+    } else {
+      let started = Date(), host = await hostTurn(simulator), hostMs = ms(started)
+      turn = await confirmTurn(root, app: app, panel: panel, turns: turns, host: host, hit: hit) ?? 0
+      lastReadReport["turn"] = ["turn": turn, "host": host ?? -1, "host_ms": hostMs, "hits": hits, "ms": ms(started)]
+      lastTurn = (pid, app, turn, Date())
+    }
+  } else {
+    lastTurn = nil
+  }
+  screens.turnApp(turn)
+  return markedTurned(tree, turn)
+}
+/** The turn CoreSimulator's host side gives the phone's screen now (its UI orientation, Turn.swift), or nil. */
+@MainActor
+func hostTurn(_ simulator: FBSimulator) async -> Int? {
+  guard let id = screens?.applied.id, let info = try? await FBSimulatorDisplayDiscovery.display(for: simulator, screenID: id) else { return nil }
+  return turnOf(uiOrientation: info.rawUIOrientation)
+}
+
 /** The tree in screen points (see Placement). An app that fills the screen, as every app on an iPhone does, is as read. */
 @MainActor
 func onScreen(_ simulator: FBSimulator, _ given: Any) async -> Any {
@@ -1156,6 +1220,7 @@ func readFrontmostOnce(_ simulator: FBSimulator, keys: Set<FBAXKeys>, nested: Bo
         report["ms"] = ms(started)
         lastReadReport["springboard"] = report
       }
+      tree = await followTurn(simulator, tree)
       tree = await onScreen(simulator, tree)
       if hostedOn && readRemote == nil { tree = await withHostedScreens(simulator, tree, keys: keys) } else { lastHosted = [:] }
       if webScanOn { tree = await withWebContent(simulator, tree) }
@@ -1283,6 +1348,21 @@ var inputAim: (slot: ScreenSlot, generation: Int)?
 /** Whether the request's input went out (a failure after it must not make the caller send it again). */
 var inputSent = false
 
+/** An input in the drawn interface's points as the panel takes it: each finger's place turned to its own upright points. */
+func onPanel(_ event: FBSimulatorHIDEvent, _ g: ScreenGeometry) -> FBSimulatorHIDEvent {
+  switch event {
+  case let .touch(direction, x, y):
+    let p = g.nativePoint(CGPoint(x: x, y: y))
+    return .touch(direction: direction, x: Double(p.x), y: Double(p.y))
+  case let .twoFingerTouch(direction, a, b):
+    return .twoFingerTouch(direction: direction, finger1: g.nativePoint(a), finger2: g.nativePoint(b))
+  case let .composite(events):
+    return .composite(events.map { onPanel($0, g) })
+  default:
+    return event
+  }
+}
+
 /** Every piece of an event in order, composites opened. */
 func primitives(_ event: FBSimulatorHIDEvent) -> [FBSimulatorHIDEvent] {
   if case let .composite(events) = event { return events.flatMap(primitives) }
@@ -1330,7 +1410,8 @@ func openTouchConnection(_ slot: ScreenSlot, _ geometry: ScreenGeometry) async t
 func send(_ event: FBSimulatorHIDEvent) async throws {
   noteInput()
   guard let aim = inputAim, screens.foldable else {
-    try await phoneInput.send(event)
+    // A one-screen phone whose app is turned: each finger on the panel's own upright points (Turn.swift).
+    try await phoneInput.send(screenGeometry.turned ? onPanel(event, screenGeometry) : event)
     inputSent = true
     return
   }
@@ -1825,8 +1906,8 @@ func main() async {
 func screenshot(_ simulator: FBSimulator, _ req: [String: Any], _ t0: Date, _ answer: inout [String: Any]) async throws {
   var size: (Double, Double)? = nil
   if let w = req["width"] as? Double, let h = req["height"] as? Double { size = (w, h) }
-  if let slot = foldSlot() {
-    // A foldable: the screen in use's own buffer, turned as drawn; no other process.
+  if let slot = foldSlot() ?? (screenGeometry.turned ? screens.applied : nil) {
+    // A foldable, or a one-screen phone whose app is turned: the screen in use's own buffer, turned as drawn; no other process.
     guard let surface = slot.watcher.currentSurface() else { throw EngineError(message: "the \(slot.role) screen has no picture yet") }
     let full = try drawnPicture(surface, slot.geometry)
     answer["capture_ms"] = ms(t0)
