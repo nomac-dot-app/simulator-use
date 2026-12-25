@@ -13,7 +13,7 @@ import { DEVICE_HUB, INSTALL, READ_ON, SOURCES, TOOLS } from "./vs-facts.mjs";
 const [dir, outDir] = process.argv.slice(2);
 if (!dir || !outDir) { console.error("usage: vs.mjs RESULTS_DIR OUT_DIR (site/vs)"); process.exit(2); }
 const SITE = "https://simulator-use.dev";
-const REPO = "https://github.com/NoMac-app/simulator-use";
+const REPO = "https://github.com/nomac-dot-app/simulator-use";
 const resultsPath = `bench/results/${basename(dir)}`;
 const summary = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
 const runs = summary.tools;
@@ -354,8 +354,8 @@ const llms = `# simulator-use
 ${lead}
 ## Docs
 
-- [README](https://raw.githubusercontent.com/NoMac-app/simulator-use/main/README.md): every tool, the screen format, building and running, tests, logs, the cloud, and what it can't do yet
-- [Agent skill](https://raw.githubusercontent.com/NoMac-app/simulator-use/main/skill/SKILL.md): how an agent uses the CLI, in under 2 KB
+- [README](https://raw.githubusercontent.com/nomac-dot-app/simulator-use/main/README.md): every tool, the screen format, building and running, tests, logs, the cloud, and what it can't do yet
+- [Agent skill](https://raw.githubusercontent.com/nomac-dot-app/simulator-use/main/skill/SKILL.md): how an agent uses the CLI, in under 2 KB
 - [Source on GitHub](${REPO})
 - [npm package](https://www.npmjs.com/package/simulator-use)
 

@@ -7,7 +7,7 @@
     "email": "support@nomac.app"
   },
   "homepage": "https://simulator-use.dev",
-  "repository": "https://github.com/NoMac-app/simulator-use",
+  "repository": "https://github.com/nomac-dot-app/simulator-use",
   "license": "MIT",
   "keywords": ["ios", "simulator", "xcode", "mcp", "testing", "xcuitest"],
   "logo": "assets/logo.svg",

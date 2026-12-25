@@ -98,7 +98,7 @@ footer a:hover { color: var(--text); }
 <header>
   <div class="wrap">
     <a class="name" href="/">simulator-use</a>
-    <nav><a href="/benchmarks" aria-current="page">Benchmarks</a><a href="/vs">Compare</a><a href="https://github.com/NoMac-app/simulator-use">GitHub</a></nav>
+    <nav><a href="/benchmarks" aria-current="page">Benchmarks</a><a href="/vs">Compare</a><a href="https://github.com/nomac-dot-app/simulator-use">GitHub</a></nav>
   </div>
 </header>
 
@@ -290,7 +290,7 @@ footer a:hover { color: var(--text); }
     <div class="scroll"><table class="facts wide">
       <thead><tr><th>Tool</th><th>License</th><th>Builds the app</th><th>Runs tests</th><th>Screen as text</th><th>Cloud option</th><th>Sources</th></tr></thead>
       <tbody>
-        <tr><td>simulator-use</td><td>MIT</td><td>Yes, Xcode projects (<code>app_run</code>)</td><td>XCTest and XCUITest, case by case</td><td>One line per element</td><td>NoMac's cloud iPhone</td><td><a href="https://github.com/NoMac-app/simulator-use">README</a>, <a href="https://github.com/NoMac-app/simulator-use/blob/main/LICENSE">LICENSE</a></td></tr>
+        <tr><td>simulator-use</td><td>MIT</td><td>Yes, Xcode projects (<code>app_run</code>)</td><td>XCTest and XCUITest, case by case</td><td>One line per element</td><td>NoMac's cloud iPhone</td><td><a href="https://github.com/nomac-dot-app/simulator-use">README</a>, <a href="https://github.com/nomac-dot-app/simulator-use/blob/main/LICENSE">LICENSE</a></td></tr>
         <tr><td>AXe</td><td>MIT</td><td>No</td><td>No</td><td>The accessibility tree as JSON</td><td>None in its docs</td><td><a href="https://github.com/cameroncooke/AXe">README</a>, <a href="https://github.com/cameroncooke/AXe/blob/main/LICENSE">LICENSE</a>, <a href="https://axe-cli.com/docs">docs</a></td></tr>
         <tr><td>MobileBuildMCP (formerly XcodeBuildMCP)</td><td>MIT</td><td>Yes, for the Simulator</td><td>Yes, on the Simulator</td><td>Tap targets with refs</td><td>None in its README</td><td><a href="https://github.com/getsentry/MobileBuildMCP">README</a>, <a href="https://github.com/getsentry/MobileBuildMCP/blob/main/LICENSE">LICENSE</a></td></tr>
         <tr><td>mobile-mcp</td><td>Apache 2.0; built on mobilecli, which is under the Functional Source License 1.1</td><td>No; installs an .app, .ipa, .apk or .zip</td><td>None in its README</td><td>One line per element, with refs</td><td>Mobile Next Cloud, real iOS and Android devices</td><td><a href="https://github.com/mobile-next/mobile-mcp">README</a>, <a href="https://github.com/mobile-next/mobile-mcp/blob/main/LICENSE">LICENSE</a>, <a href="https://github.com/mobile-next/mobilecli/blob/main/LICENSE">mobilecli LICENSE</a></td></tr>
@@ -324,7 +324,7 @@ footer a:hover { color: var(--text); }
 
   <section id="driven">
     <h2>How each tool was driven</h2>
-    <p class="sub">Each tool's own calls, chosen from its README, its tool descriptions or the hints in its answers. The code is in <a href="https://github.com/NoMac-app/simulator-use/tree/main/bench/tools">bench/tools</a>.</p>
+    <p class="sub">Each tool's own calls, chosen from its README, its tool descriptions or the hints in its answers. The code is in <a href="https://github.com/nomac-dot-app/simulator-use/tree/main/bench/tools">bench/tools</a>.</p>
     <ul class="notes">
       <li><b>simulator-use.</b> Read with <code>ui_look</code>; <code>ui_act</code> with <code>tap #signIn</code> or <code>fill #email ...</code>. Batched: one <code>ui_act</code> with the three steps.</li>
       <li><b>AXe.</b> No MCP server, so one <code>axe</code> process per step: <code>describe-ui</code>, <code>tap --id</code>, and <code>tap --id</code> then <code>type</code>. Batched: one <code>axe batch</code> with the five steps, as in its help. It ran twice: with the Simulator headless, like every tool, and again with Device Hub open, since its README says "Xcode 27 simulator automation uses Device Hub".</li>
@@ -357,14 +357,14 @@ footer a:hover { color: var(--text); }
 <!-- /bench:env -->
       </tbody>
     </table></div>
-    <p class="fine">The harness and every call it made: <a href="https://github.com/NoMac-app/simulator-use/tree/main/bench">bench</a>, with the raw results in <a href="https://github.com/NoMac-app/simulator-use/tree/main/bench/results/2026-11-06">bench/results/2026-11-06</a> (each file records its Mac, Simulator, versions and whether Device Hub was open). <code>bash bench/setup.sh</code>, then <code>bash bench/run-all.sh</code>, runs it again on any Mac with Xcode; <code>node bench/summarize.mjs</code> and <code>node bench/page.mjs</code> turn the results into these tables.</p>
+    <p class="fine">The harness and every call it made: <a href="https://github.com/nomac-dot-app/simulator-use/tree/main/bench">bench</a>, with the raw results in <a href="https://github.com/nomac-dot-app/simulator-use/tree/main/bench/results/2026-11-06">bench/results/2026-11-06</a> (each file records its Mac, Simulator, versions and whether Device Hub was open). <code>bash bench/setup.sh</code>, then <code>bash bench/run-all.sh</code>, runs it again on any Mac with Xcode; <code>node bench/summarize.mjs</code> and <code>node bench/page.mjs</code> turn the results into these tables.</p>
   </section>
 </main>
 
 <footer>
   <div class="wrap">
     <span>MIT. Made at <a href="https://nomac.app">NoMac</a>.</span>
-    <nav><a href="/">simulator-use</a><a href="/vs">Compare</a><a href="https://github.com/NoMac-app/simulator-use">GitHub</a><a href="https://www.npmjs.com/package/simulator-use">npm</a></nav>
+    <nav><a href="/">simulator-use</a><a href="/vs">Compare</a><a href="https://github.com/nomac-dot-app/simulator-use">GitHub</a><a href="https://www.npmjs.com/package/simulator-use">npm</a></nav>
   </div>
 </footer>
 <script defer src="/_vercel/insights/script.js"></script>

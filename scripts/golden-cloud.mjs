@@ -13,7 +13,7 @@ if (!KEY) {
   process.exit(2);
 }
 const outFile = process.argv.includes("--out") ? process.argv[process.argv.indexOf("--out") + 1] : undefined;
-const REPO = "https://github.com/NoMac-app/simulator-use";
+const REPO = "https://github.com/nomac-dot-app/simulator-use";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tokens = (text) => Math.ceil(text.length / 4);
 

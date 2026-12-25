@@ -5,7 +5,7 @@
   "description": "The iOS Simulator for coding agents: build Xcode projects, read the screen as text, tap by label.",
   "websiteUrl": "https://simulator-use.dev",
   "repository": {
-    "url": "https://github.com/NoMac-app/simulator-use",
+    "url": "https://github.com/nomac-dot-app/simulator-use",
     "source": "github"
   },
   "version": "0.19.12",

@@ -206,9 +206,9 @@ test("manifest pages go 4 at a time", async () => {
 });
 
 test("a repository is one project whichever way it is cloned", async () => {
-  assert.equal(normalizeRemote("git@github.com:NoMac-app/simulator-use.git"), "github.com/NoMac-app/simulator-use");
-  assert.equal(normalizeRemote("https://user:token@GitHub.com/NoMac-app/simulator-use/"), "github.com/NoMac-app/simulator-use");
-  assert.equal(normalizeRemote("https://github.com/NoMac-app/simulator-use.git"), "github.com/NoMac-app/simulator-use");
+  assert.equal(normalizeRemote("git@github.com:nomac-dot-app/simulator-use.git"), "github.com/nomac-dot-app/simulator-use");
+  assert.equal(normalizeRemote("https://user:token@GitHub.com/nomac-dot-app/simulator-use/"), "github.com/nomac-dot-app/simulator-use");
+  assert.equal(normalizeRemote("https://github.com/nomac-dot-app/simulator-use.git"), "github.com/nomac-dot-app/simulator-use");
   const dir = mkdtempSync(join(tmpdir(), "su-noremote-"));
   assert.match(await projectId(dir), /^prj_[a-f0-9]{32}$/);
   assert.equal(await projectId(dir), await projectId(dir));

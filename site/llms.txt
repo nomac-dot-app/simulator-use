@@ -11,9 +11,9 @@
 
 ## Docs
 
-- [README](https://raw.githubusercontent.com/NoMac-app/simulator-use/main/README.md): every tool, the screen format, building and running, tests, logs, the cloud, and what it can't do yet
-- [Agent skill](https://raw.githubusercontent.com/NoMac-app/simulator-use/main/skill/SKILL.md): how an agent uses the CLI, in under 2 KB
-- [Source on GitHub](https://github.com/NoMac-app/simulator-use)
+- [README](https://raw.githubusercontent.com/nomac-dot-app/simulator-use/main/README.md): every tool, the screen format, building and running, tests, logs, the cloud, and what it can't do yet
+- [Agent skill](https://raw.githubusercontent.com/nomac-dot-app/simulator-use/main/skill/SKILL.md): how an agent uses the CLI, in under 2 KB
+- [Source on GitHub](https://github.com/nomac-dot-app/simulator-use)
 - [npm package](https://www.npmjs.com/package/simulator-use)
 
 ## Benchmarks and comparisons

@@ -250,8 +250,8 @@ test("the pool's warm-up runs only before the hand-over, and a stop with none ru
 });
 
 test("a repository comes only by an https link without credentials, and its token only through git's environment", async () => {
-  assert.equal(gitUrl("https://github.com/NoMac-app/simulator-use"), true);
-  assert.equal(gitUrl("https://github.com/NoMac-app/simulator-use.git"), true);
+  assert.equal(gitUrl("https://github.com/nomac-dot-app/simulator-use"), true);
+  assert.equal(gitUrl("https://github.com/nomac-dot-app/simulator-use.git"), true);
   for (const bad of ["http://github.com/a/b", "git@github.com:a/b.git", "file:///etc", "https://user:token@github.com/a/b", "https://github.com/", "https://github.com/a/b?x=1", "https://github.com/a b", "ssh://github.com/a/b", "--upload-pack=x"]) {
     assert.equal(gitUrl(bad), false, bad);
   }

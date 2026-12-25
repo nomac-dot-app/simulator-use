@@ -6,11 +6,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/NoMac-app/simulator-use.git"
+    "url": "git+https://github.com/nomac-dot-app/simulator-use.git"
   },
   "homepage": "https://simulator-use.dev",
   "bugs": {
-    "url": "https://github.com/NoMac-app/simulator-use/issues"
+    "url": "https://github.com/nomac-dot-app/simulator-use/issues"
   },
   "type": "module",
   "bin": {

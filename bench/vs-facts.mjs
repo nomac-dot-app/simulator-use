@@ -6,11 +6,11 @@ export const READ_ON = "October 31, 2026";
 export const INSTALL = "claude mcp add simulator-use -- npx -y simulator-use mcp";
 
 const GH = (repo, path = "") => `https://github.com/${repo}${path ? `/blob/main/${path}` : ""}`;
-const RESULTS = (file, date = "2026-10-31") => `https://github.com/NoMac-app/simulator-use/blob/main/bench/results/${date}/${file}`;
+const RESULTS = (file, date = "2026-10-31") => `https://github.com/nomac-dot-app/simulator-use/blob/main/bench/results/${date}/${file}`;
 
 export const SOURCES = {
-  "su-readme": ["simulator-use README", GH("NoMac-app/simulator-use")],
-  "su-license": ["simulator-use LICENSE", GH("NoMac-app/simulator-use", "LICENSE")],
+  "su-readme": ["simulator-use README", GH("nomac-dot-app/simulator-use")],
+  "su-license": ["simulator-use LICENSE", GH("nomac-dot-app/simulator-use", "LICENSE")],
   "xc-agents": ["Apple: Giving external agents access to Xcode", "https://developer.apple.com/documentation/xcode/giving-external-agents-access-to-xcode"],
   "xc-notes": ["Apple: Xcode 27 release notes", "https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes"],
   "xc-tools": ["Xcode MCP's tool list, as the benchmark recorded it", RESULTS("xcode-mcp.tools.json")],

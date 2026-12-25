@@ -114,7 +114,7 @@ ul.vs span { display: block; color: var(--muted); font-size: 14.5px; margin-top:
 <header>
   <div class="wrap">
     <a class="name" href="/">simulator-use</a>
-    <nav><a href="/benchmarks">Benchmarks</a><a href="/vs" aria-current="page">Compare</a><a href="https://github.com/NoMac-app/simulator-use">GitHub</a></nav>
+    <nav><a href="/benchmarks">Benchmarks</a><a href="/vs" aria-current="page">Compare</a><a href="https://github.com/nomac-dot-app/simulator-use">GitHub</a></nav>
   </div>
 </header>
 
@@ -123,7 +123,7 @@ ul.vs span { display: block; color: var(--muted); font-size: 14.5px; margin-top:
     <h1>simulator-use vs Maestro MCP</h1>
     <div class="answer">
       <p>Pick Maestro if you want tests as Maestro flows: YAML files kept in the repo and run locally or on Maestro Cloud, on Android, iOS and web. <span class="src">(<a href="https://github.com/mobile-dev-inc/Maestro">Maestro README</a>, <a href="https://docs.maestro.dev/get-started/maestro-mcp">Maestro docs: Maestro MCP</a>)</span></p>
-      <p>Pick simulator-use to build the app and run its XCTest and XCUITest cases, and to read and act on the screen with single calls instead of flows. <span class="src">(<a href="https://github.com/NoMac-app/simulator-use">simulator-use README</a>, <a href="https://docs.maestro.dev/maestro-cloud/build-your-app-for-the-cloud">Maestro docs: build your app for the cloud</a>)</span></p>
+      <p>Pick simulator-use to build the app and run its XCTest and XCUITest cases, and to read and act on the screen with single calls instead of flows. <span class="src">(<a href="https://github.com/nomac-dot-app/simulator-use">simulator-use README</a>, <a href="https://docs.maestro.dev/maestro-cloud/build-your-app-for-the-cloud">Maestro docs: build your app for the cloud</a>)</span></p>
       <p class="measured">Measured on one Mac: simulator-use read 194 tokens per sign-in, Maestro MCP 2,987 (est.); simulator-use signed in in 4.28 s, Maestro MCP in 10.21 s.</p>
       
     </div>
@@ -145,28 +145,28 @@ ul.vs span { display: block; color: var(--muted); font-size: 14.5px; margin-top:
 <tr><td>Tool list in context (est.)</td><td class="n">3,063</td><td class="n">2,443</td></tr>
 <tr><td>Setup its docs ask for</td><td class="n">0.63 s</td><td class="n">0.19 s</td></tr>
 </tbody></table></div>
-    <p class="fine">Maestro MCP 2.12.1, simulator-use 0.15.1. Every call is in <a href="https://github.com/NoMac-app/simulator-use/tree/main/bench/results/2026-11-06">bench/results/2026-11-06</a>.</p>
+    <p class="fine">Maestro MCP 2.12.1, simulator-use 0.15.1. Every call is in <a href="https://github.com/nomac-dot-app/simulator-use/tree/main/bench/results/2026-11-06">bench/results/2026-11-06</a>.</p>
   </section>
 
   <section id="what">
     <h2>What each does</h2>
     <p class="sub">From each tool's own README, license and docs, read on October 31, 2026.</p>
     <div class="scroll"><table class="facts two"><thead><tr><th></th><th>Maestro MCP</th><th>simulator-use</th></tr></thead><tbody>
-<tr><td>License</td><td>Apache 2.0 <span class="src">(<a href="https://github.com/mobile-dev-inc/Maestro/blob/main/LICENSE">Maestro LICENSE</a>)</span></td><td>MIT <span class="src">(<a href="https://github.com/NoMac-app/simulator-use/blob/main/LICENSE">simulator-use LICENSE</a>)</span></td></tr>
-<tr><td>Builds the app</td><td>No; its flows run on an app you build <span class="src">(<a href="https://docs.maestro.dev/maestro-cloud/build-your-app-for-the-cloud">Maestro docs: build your app for the cloud</a>)</span></td><td>Yes: builds the Xcode project, installs and launches it (app_run) <span class="src">(<a href="https://github.com/NoMac-app/simulator-use">simulator-use README</a>)</span></td></tr>
-<tr><td>Runs tests</td><td>Maestro flows (YAML) <span class="src">(<a href="https://github.com/mobile-dev-inc/Maestro">Maestro README</a>, <a href="https://docs.maestro.dev/get-started/maestro-mcp">Maestro docs: Maestro MCP</a>)</span></td><td>XCTest and XCUITest, case by case (tests_run) <span class="src">(<a href="https://github.com/NoMac-app/simulator-use">simulator-use README</a>)</span></td></tr>
-<tr><td>Screen as text</td><td>A compact JSON view hierarchy <span class="src">(<a href="https://docs.maestro.dev/get-started/maestro-mcp">Maestro docs: Maestro MCP</a>)</span></td><td>One line per element: kind, label, #id, state and position <span class="src">(<a href="https://github.com/NoMac-app/simulator-use">simulator-use README</a>)</span></td></tr>
-<tr><td>How it taps</td><td>tapOn by text or id selectors in a flow <span class="src">(<a href="https://github.com/mobile-dev-inc/Maestro/blob/main/maestro-cli/src/main/java/maestro/cli/mcp/tools/InspectScreenTool.kt">Maestro's inspect_screen tool</a>)</span></td><td>By #id or label, or at @x,y <span class="src">(<a href="https://github.com/NoMac-app/simulator-use">simulator-use README</a>)</span></td></tr>
-<tr><td>Cloud option</td><td>Maestro Cloud runs flows <span class="src">(<a href="https://docs.maestro.dev/get-started/maestro-mcp">Maestro docs: Maestro MCP</a>)</span></td><td>A NoMac cloud iPhone (simulator-use cloud start), billed per minute <span class="src">(<a href="https://github.com/NoMac-app/simulator-use">simulator-use README</a>)</span></td></tr>
-<tr><td>Needs besides Xcode</td><td>Java 17. It installs a small companion driver app on the device <span class="src">(<a href="https://github.com/mobile-dev-inc/Maestro">Maestro README</a>, <a href="https://docs.maestro.dev/get-started/how-maestro-works">Maestro docs: how Maestro works</a>)</span></td><td>Node 20. Its engine is built on AXe's frameworks, which it bundles <span class="src">(<a href="https://github.com/NoMac-app/simulator-use">simulator-use README</a>)</span></td></tr>
+<tr><td>License</td><td>Apache 2.0 <span class="src">(<a href="https://github.com/mobile-dev-inc/Maestro/blob/main/LICENSE">Maestro LICENSE</a>)</span></td><td>MIT <span class="src">(<a href="https://github.com/nomac-dot-app/simulator-use/blob/main/LICENSE">simulator-use LICENSE</a>)</span></td></tr>
+<tr><td>Builds the app</td><td>No; its flows run on an app you build <span class="src">(<a href="https://docs.maestro.dev/maestro-cloud/build-your-app-for-the-cloud">Maestro docs: build your app for the cloud</a>)</span></td><td>Yes: builds the Xcode project, installs and launches it (app_run) <span class="src">(<a href="https://github.com/nomac-dot-app/simulator-use">simulator-use README</a>)</span></td></tr>
+<tr><td>Runs tests</td><td>Maestro flows (YAML) <span class="src">(<a href="https://github.com/mobile-dev-inc/Maestro">Maestro README</a>, <a href="https://docs.maestro.dev/get-started/maestro-mcp">Maestro docs: Maestro MCP</a>)</span></td><td>XCTest and XCUITest, case by case (tests_run) <span class="src">(<a href="https://github.com/nomac-dot-app/simulator-use">simulator-use README</a>)</span></td></tr>
+<tr><td>Screen as text</td><td>A compact JSON view hierarchy <span class="src">(<a href="https://docs.maestro.dev/get-started/maestro-mcp">Maestro docs: Maestro MCP</a>)</span></td><td>One line per element: kind, label, #id, state and position <span class="src">(<a href="https://github.com/nomac-dot-app/simulator-use">simulator-use README</a>)</span></td></tr>
+<tr><td>How it taps</td><td>tapOn by text or id selectors in a flow <span class="src">(<a href="https://github.com/mobile-dev-inc/Maestro/blob/main/maestro-cli/src/main/java/maestro/cli/mcp/tools/InspectScreenTool.kt">Maestro's inspect_screen tool</a>)</span></td><td>By #id or label, or at @x,y <span class="src">(<a href="https://github.com/nomac-dot-app/simulator-use">simulator-use README</a>)</span></td></tr>
+<tr><td>Cloud option</td><td>Maestro Cloud runs flows <span class="src">(<a href="https://docs.maestro.dev/get-started/maestro-mcp">Maestro docs: Maestro MCP</a>)</span></td><td>A NoMac cloud iPhone (simulator-use cloud start), billed per minute <span class="src">(<a href="https://github.com/nomac-dot-app/simulator-use">simulator-use README</a>)</span></td></tr>
+<tr><td>Needs besides Xcode</td><td>Java 17. It installs a small companion driver app on the device <span class="src">(<a href="https://github.com/mobile-dev-inc/Maestro">Maestro README</a>, <a href="https://docs.maestro.dev/get-started/how-maestro-works">Maestro docs: how Maestro works</a>)</span></td><td>Node 20. Its engine is built on AXe's frameworks, which it bundles <span class="src">(<a href="https://github.com/nomac-dot-app/simulator-use">simulator-use README</a>)</span></td></tr>
 </tbody></table></div>
   </section>
 
   <section id="better">
     <h2>Where simulator-use is better</h2>
     <ul class="notes">
-      <li>Builds the Xcode project and runs its XCTest and XCUITest cases. <span class="src">(<a href="https://github.com/NoMac-app/simulator-use">simulator-use README</a>)</span></li>
-      <li>No Java needed; Maestro needs Java 17. <span class="src">(<a href="https://github.com/NoMac-app/simulator-use">simulator-use README</a>, <a href="https://github.com/mobile-dev-inc/Maestro">Maestro README</a>)</span></li>
+      <li>Builds the Xcode project and runs its XCTest and XCUITest cases. <span class="src">(<a href="https://github.com/nomac-dot-app/simulator-use">simulator-use README</a>)</span></li>
+      <li>No Java needed; Maestro needs Java 17. <span class="src">(<a href="https://github.com/nomac-dot-app/simulator-use">simulator-use README</a>, <a href="https://github.com/mobile-dev-inc/Maestro">Maestro README</a>)</span></li>
       <li>Signing in, step by step: 4.28 s against Maestro MCP's 10.21 s.</li>
       <li>Tokens read per sign-in (est.): 194 tokens against Maestro MCP's 2,987 tokens.</li>
       <li>Signing in, batched: 3.62 s against Maestro MCP's 8.67 s.</li>
@@ -212,12 +212,12 @@ ul.vs span { display: block; color: var(--muted); font-size: 14.5px; margin-top:
 
   <section id="sources">
     <h2>Sources</h2>
-    <p class="sub">Read on October 31, 2026. The measured numbers: <a href="/benchmarks">benchmarks</a> and <a href="https://github.com/NoMac-app/simulator-use/tree/main/bench/results/2026-11-06">the raw results</a>.</p>
+    <p class="sub">Read on October 31, 2026. The measured numbers: <a href="/benchmarks">benchmarks</a> and <a href="https://github.com/nomac-dot-app/simulator-use/tree/main/bench/results/2026-11-06">the raw results</a>.</p>
     <ul class="notes">
       <li><a href="https://github.com/mobile-dev-inc/Maestro/blob/main/LICENSE">Maestro LICENSE</a></li>
-      <li><a href="https://github.com/NoMac-app/simulator-use/blob/main/LICENSE">simulator-use LICENSE</a></li>
+      <li><a href="https://github.com/nomac-dot-app/simulator-use/blob/main/LICENSE">simulator-use LICENSE</a></li>
       <li><a href="https://docs.maestro.dev/maestro-cloud/build-your-app-for-the-cloud">Maestro docs: build your app for the cloud</a></li>
-      <li><a href="https://github.com/NoMac-app/simulator-use">simulator-use README</a></li>
+      <li><a href="https://github.com/nomac-dot-app/simulator-use">simulator-use README</a></li>
       <li><a href="https://github.com/mobile-dev-inc/Maestro">Maestro README</a></li>
       <li><a href="https://docs.maestro.dev/get-started/maestro-mcp">Maestro docs: Maestro MCP</a></li>
       <li><a href="https://github.com/mobile-dev-inc/Maestro/blob/main/maestro-cli/src/main/java/maestro/cli/mcp/tools/InspectScreenTool.kt">Maestro's inspect_screen tool</a></li>
@@ -229,7 +229,7 @@ ul.vs span { display: block; color: var(--muted); font-size: 14.5px; margin-top:
 <footer>
   <div class="wrap">
     <span>MIT. Made at <a href="https://nomac.app">NoMac</a>.</span>
-    <nav><a href="/">simulator-use</a><a href="/benchmarks">Benchmarks</a><a href="/vs">Compare</a><a href="https://github.com/NoMac-app/simulator-use">GitHub</a><a href="https://www.npmjs.com/package/simulator-use">npm</a></nav>
+    <nav><a href="/">simulator-use</a><a href="/benchmarks">Benchmarks</a><a href="/vs">Compare</a><a href="https://github.com/nomac-dot-app/simulator-use">GitHub</a><a href="https://www.npmjs.com/package/simulator-use">npm</a></nav>
   </div>
 </footer>
 <script defer src="/_vercel/insights/script.js"></script>

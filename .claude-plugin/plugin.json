@@ -9,7 +9,7 @@
     "url": "https://nomac.app"
   },
   "homepage": "https://simulator-use.dev",
-  "repository": "https://github.com/NoMac-app/simulator-use",
+  "repository": "https://github.com/nomac-dot-app/simulator-use",
   "license": "MIT",
   "keywords": [
     "ios",
@@ -20,6 +20,6 @@
     "xcuitest"
   ],
   "documentationUrl": "https://simulator-use.dev",
-  "supportUrl": "https://github.com/NoMac-app/simulator-use/issues",
+  "supportUrl": "https://github.com/nomac-dot-app/simulator-use/issues",
   "privacyPolicyUrl": "https://nomac.app/privacy"
 }
