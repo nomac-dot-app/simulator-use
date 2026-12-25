@@ -9,6 +9,9 @@
 //   load     tap "Sign in": a spinner for 7 s, past the 4 s the engine waits for a screen to hold still, then the page.
 //   sheet    tap "Open": a half sheet whose list goes on below the screen's edge; a drag up in it scrolls it by its length.
 //   busy     tap "Sign in": a spinner that never ends.
+//   bounce   a list of 40 rows; a drag up past its end leaves it easing back 6 points for EASE_MS after the screen reads
+//            still (FAKE_EASE_MS, default 300), as measured on iOS 27.2's iPhone 17 Pro: a tap meanwhile only stops the
+//            list, and the row never gets it.
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -84,7 +87,38 @@ const SCENES = {
     share: 0.2,
   },
 };
+// bounce: the rows' place (scrolled), and from when to when the list eases back from past its end, by how much.
+const EASE_MS = Number(process.env.FAKE_EASE_MS ?? 300), ROWS = 40, TOP = 120, ROW = 44, VIEW = 874 - 34;
+const END = TOP + ROWS * ROW - VIEW;
+let easeFrom = 0, lastRow = 0;
+const easing = () => since(easeFrom) < EASE_MS;
+// What is left of the way back, in points: 6 at first, none at the end.
+const easeLeft = () => (easing() ? -6 * Math.min(1, 1 - since(easeFrom) / EASE_MS) : 0);
+SCENES.bounce = {
+  tree() {
+    const rows = Array.from({ length: ROWS }, (_, i) => ({ ...button(`Row ${i + 1}`, 0), frame: frame(16, TOP + i * ROW - scrolled + easeLeft(), 370, 40) }));
+    return app(group([text(`Last: ${lastRow ? `row ${lastRow}` : "nothing"}`, 60)], frame(0, 0, 402, 100)), { role: "AXScrollArea", enabled: true, frame: frame(0, 100, 402, 774), children: rows });
+  },
+  tap(y) {
+    const row = Math.floor((y - easeLeft() + scrolled - TOP) / ROW) + 1;
+    if (easing()) { log(`Row ${row}: lost, the list was moving`); easeFrom = 0; return 30; }
+    log(`Row ${row}: taken`); lastRow = row; return 30;
+  },
+  drag(from, to) {
+    const want = scrolled + from - to;
+    scrolled = Math.max(0, Math.min(END, want));
+    if (want > END) easeFrom = Date.now() + 200;
+    return 200;
+  },
+  share: 0.6,
+};
 const phone = SCENES[scene];
+const atPoint = (x, y) => {
+  let found;
+  const walk = (n) => { const f = n.frame; if (f && x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height) found = n; (n.children ?? []).forEach(walk); };
+  phone.tree().forEach(walk);
+  return found && { ...found, children: undefined };
+};
 
 async function settleRead(request) {
   const start = Date.now();
@@ -112,5 +146,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   let answer = { ok: true };
   if (request.op === "settle_read") answer = { ok: true, watched: true, reads: 1, dropped: 0, read_ms: [5], ...(await settleRead(request)), tree: phone.tree() };
   else if (request.op === "describe") answer = { ok: true, tree: phone.tree() };
+  else if (request.op === "point") answer = { ok: true, element: atPoint(request.x, request.y) };
   process.stdout.write(`${JSON.stringify(answer)}\n`);
 }

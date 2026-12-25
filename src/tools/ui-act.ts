@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { diff } from "../act/diff.ts";
 import { fieldAt, isResolved, resolve, type Resolved } from "../act/resolve.ts";
+import { holdsPlace } from "../act/steady.ts";
 import { DEFAULT_HOLD_SECONDS, DEFAULT_WAIT_SECONDS, describeTarget, KEYS, maskedStep, parseStep, type Direction, type Step, type Target } from "../act/steps.ts";
 import type { Frame } from "../look/snapshot.ts";
 import { appPids, plainKeyboard, setPasteboard } from "../engine/apps.ts";
@@ -356,6 +357,36 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
   let awaited: Target | undefined;
   /** The last wait's answer: what it said is loading or starting. */
   let last: Settled | undefined;
+  /** A step scrolled the screen since a target was last touched: the next one waits for the list to come to rest. */
+  let scrolledLast = false;
+  /**
+   * A target after a scroll, once the list holds still (steady.ts): a list eased back from past its end after the screen
+   * was read as still, and a tap went to the row's old point while it moved. The target is read where it was last seen
+   * (the element at its point, a few ms), and in a whole read when that point no longer holds it; the screen is read
+   * again when it moved meanwhile.
+   */
+  const atRest = async (r: Resolved, target: Target): Promise<Resolved> => {
+    scrolledLast = false;
+    const e = r.element;
+    if (!e) return r;
+    let at = { x: r.x, y: r.y };
+    const read = async () => {
+      const node = await elementAt(udid, at.x, at.y);
+      if (node?.frame && pinned(node, e)) {
+        at = { x: Math.round(node.frame.x + node.frame.width / 2), y: Math.round(node.frame.y + node.frame.height / 2) };
+        return node.frame;
+      }
+      const found = resolve(await fresh(), target);
+      if (!isResolved(found) || !found.element) return undefined;
+      at = { x: found.x, y: found.y };
+      return found.element.frame;
+    };
+    const s = await holdsPlace(read);
+    if (setting("DEBUG")) process.stderr.write(`simulator-use:   at rest after a scroll: ${s.steady ? "steady" : "still moving"} in ${s.ms} ms, ${s.reads} reads${s.moved ? ", moved" : ""}\n`);
+    if (!s.moved) return r;
+    const again = resolve(await fresh(), target);
+    return isResolved(again) ? again : r;
+  };
   /** A long wait ends with the call's time. */
   const capped = (at: number) => Math.min(at, started + BUDGET_MS - 2_000);
   const transitionOver = async () => {
@@ -465,6 +496,7 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
         acted = true;
         const next = resolve(snap, target);
         if (isResolved(next) && !notes.some((n) => n.startsWith(`step ${current}: scrolled`))) notes.push(`step ${current}: scrolled ${way} to reach ${describeTarget(target)}`);
+        scrolledLast = true;
         r = next;
         continue;
       }
@@ -493,6 +525,7 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
       }
     }
     if (!isResolved(r)) return fail(r);
+    if (scrolledLast) r = await atRest(r, target);
     located = snap.elements;
     return reachable(r, target);
   };
@@ -684,7 +717,12 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
               if (render(snap) === was && !found()) throw new StepFailure(`${describeTarget(target)} is not ${step.direction === "down" ? "below" : step.direction === "up" ? "above" : `to the ${step.direction}`}: the end was reached after ${scrolls - 1} scroll${scrolls === 2 ? "" : "s"}.`, `The screen is below.${step.direction === "down" ? " scroll up until … looks the other way." : ""}`);
             }
           }
-          if (scrolls) notes.push(`step ${n}: ${describeTarget(target)} showed after ${scrolls} scroll${scrolls === 1 ? "" : "s"} ${step.direction}`);
+          if (scrolls) {
+            notes.push(`step ${n}: ${describeTarget(target)} showed after ${scrolls} scroll${scrolls === 1 ? "" : "s"} ${step.direction}`);
+            // Answered once the list has come to rest, so the next step (or call) touches the target where it stays.
+            const r = resolve(snap, target);
+            if (isResolved(r)) await atRest(r, target);
+          }
           return;
         }
         const was = render(snap);
@@ -697,6 +735,7 @@ export async function act(udid: string, deviceLabel: string, lines: string[], ca
           await settled(n, { gesture: slow ? scrollBy(snap, direction) : sweep(snap, direction, false) });
         }
         if (render(snap) === was) notes.push(`step ${n} (${step.op} ${step.direction}): nothing moved${slow && !step.target ? ", so this is the end" : ""}`);
+        else scrolledLast = true;
         return;
       }
       case "hold": {

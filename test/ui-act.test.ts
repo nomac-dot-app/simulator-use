@@ -61,6 +61,31 @@ test("a row of a half sheet below its edge is scrolled to inside the sheet", asy
   assert.ok(log.slice(0, -1).every((l) => l === "scrolled in the sheet") && log.length >= 2, log.join("\n"));
 });
 
+test("a row scrolled to at a list's end is tapped once the list has come to rest, not while it eases back", async () => {
+  // A list dragged past its end eases back by fractions of a point after its pixels rest: a tap then only stopped it, and
+  // a tap right after `scroll down until` reached the end was lost 6 times in 12 on iOS 27.2 (December 25, 2026).
+  const until = await play("bounce", ['scroll down until "Row 40"', 'tap "Row 40"']);
+  assert.equal(until.isError, undefined, until.text);
+  assert.deepEqual(until.log, ["Row 40: taken"]);
+  assert.match(until.text, /"Last: row 40"/);
+  // A plain scroll that reaches the end, then a tap: the tap waits the same way.
+  const plain = await play("bounce", ["scroll down", "scroll down", 'tap "Row 40"']);
+  assert.equal(plain.isError, undefined, plain.text);
+  assert.deepEqual(plain.log, ["Row 40: taken"]);
+  // A row reached by the tap's own scroll (just off screen), the same.
+  const reached = await play("bounce", ["scroll down", 'tap "Row 40"']);
+  assert.equal(reached.isError, undefined, reached.text);
+  assert.deepEqual(reached.log, ["Row 40: taken"]);
+});
+
+test("a list that does not move after a scroll costs one short look before the tap", async () => {
+  // No easing at all: the frame reads the same at once, and the wait is one gap (150 ms) and two point reads.
+  const still = await play("bounce", ['scroll down until "Row 20"', 'tap "Row 20"']);
+  assert.equal(still.isError, undefined, still.text);
+  assert.deepEqual(still.log, ["Row 20: taken"]);
+  assert.ok(still.ms < 2_500, `answered in ${still.ms} ms`);
+});
+
 test("a target is not waited for past the call's time while something loads", async () => {
   // A call 36 s old, and a spinner that never ends: the target was waited for 10 s more, after the 4 s the tap took.
   const { text, isError, ms } = await play("busy", ['tap "Sign in"', 'tap "Never there"'], 36_000);
