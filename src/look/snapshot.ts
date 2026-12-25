@@ -202,19 +202,27 @@ function box(node: AxNode): Frame | undefined {
   }
 }
 
-/** The box around what a part shows (its readable elements): a part's own frame can be the whole screen when its content is not. */
-function contentBox(node: AxNode): Frame | undefined {
+/**
+ * The box around what a part shows (its readable elements): a part's own frame can be the whole screen when its content is
+ * not. With a screen, only what is on it counts: the Home screen's next page, off the screen, made an iPhone Duo's icons
+ * span the dock at the screen's side, and the dock's own part, later and as large as the screen, was taken for something
+ * in front of them (iOS 27.2, the Duo open and half open on a phone Mac, December 25, 2026).
+ */
+function contentBox(node: AxNode, screen?: Frame): Frame | undefined {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (const n of walkAll([node])) {
     if (!n.frame || !area(n.frame) || !readableOwn(n)) continue;
+    if (screen && !inside(center(n.frame), screen)) continue;
     left = Math.min(left, n.frame.x); top = Math.min(top, n.frame.y);
     right = Math.max(right, n.frame.x + n.frame.width); bottom = Math.max(bottom, n.frame.y + n.frame.height);
   }
   return left === Infinity ? undefined : { x: left, y: top, width: right - left, height: bottom - top };
 }
-/** Whether what one part shows lies over what another shows: a quarter of the smaller of the two, or more. */
-function covers(front: AxNode, back: AxNode): boolean {
-  const a = contentBox(front), b = contentBox(back);
+/** Whether what one part shows on the screen lies over what another shows there: a quarter of the smaller of the two, or more. */
+function covers(front: AxNode, back: AxNode, screen?: Frame): boolean {
+  const a = contentBox(front, screen), b = contentBox(back, screen);
+  // A part with nothing on the screen covers nothing there, and nothing of it there is covered.
+  if (screen && ((!a && contentBox(front)) || (!b && contentBox(back)))) return false;
   if (!a || !b) return true;
   const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x), height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
   return width > 0 && height > 0 && width * height >= 0.25 * Math.min(area(a), area(b));
@@ -312,7 +320,7 @@ function coveringPart(roots: AxNode[], screen: Frame): { nodes: AxNode[]; modal?
         const behind = parts
           .slice(0, i)
           .some((p) => (area(box(p) ?? { x: 0, y: 0, width: 0, height: 0 }) >= area(screen) * 0.3) && [...walkAll([p])].some((n) => readableOwn(n) && n.subrole !== "AXTabButton" && !isTabBar(n))
-            && covers(part, p));
+            && covers(part, p, screen));
         // A sheet over it that leaves it usable was passed on the way here: it is in front too.
         if (large && actionable && behind && ![...walkAll([part])].some(isTabBar)) return { nodes: [part, ...parts.slice(i + 1).filter((p) => [...walkAll([p])].some((n) => n.covers === false))], modal: "screen" };
       }

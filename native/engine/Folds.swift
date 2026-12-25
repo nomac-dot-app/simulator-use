@@ -16,7 +16,10 @@
 //
 // - Which of the two an icon's or a widget's frame is shows in its name under it ("label-view"): text lies across the
 //   screen it is measured on, so turned as drawn, a name that stands up was measured on the other screen's turn.
-// - A widget draws in a process of its own: a hit test over it answers nothing, but for a few points at its edge.
+// - A widget draws in a process of its own: a hit test over it answers nothing, but for a few points at its edge. Once it
+//   draws its placeholder (on a phone Mac, a minute or so after the Duo first opens; blank before, the open Home screen's
+//   widgets still blank at 30 s), a hit over it answers that process's own text (redacted, in the widget's own points),
+//   which is the widget's content, never something in front of it (iOS 27.2, m7, December 25, 2026).
 //
 // So the other screen's windows go, the screen in use's are turned as drawn, and each named element on the screen is
 // checked by a hit test at its middle: one the hit names stays (at the hit's frame); one whose frame is this screen's
@@ -178,9 +181,14 @@ func foldedSpringBoard(_ tree: Any, inUse g: ScreenGeometry, others: [ScreenGeom
     for (i, (child, childAsRead)) in zip(kids(node), kids(asRead)).enumerated() { collect(child, childAsRead, path + [i], below) }
   }
   for (i, window) in windows.enumerated() { collect(window, read[i], [i], []) }
-  /** Whether a hit's answer is something named in front of this element (not it, nor what holds it). */
+  /**
+   * Whether a hit's answer is something named in front of this element (not it, nor what holds it). What is in front of
+   * the Home screen (a menu, the App Switcher's cards) is SpringBoard's own: another process's answer is a widget's content.
+   */
+  let springBoard = intValue(root["pid"])
   func covers(_ answer: [String: Any], _ one: Found) -> Bool {
-    !words(answer).isEmpty && !isHit(answer, one.node) && !one.within.contains("\(words(answer))#\(uid(answer))")
+    if let pid = intValue(answer["pid"]), let springBoard, pid != springBoard { return false }
+    return !words(answer).isEmpty && !isHit(answer, one.node) && !one.within.contains("\(words(answer))#\(uid(answer))")
   }
   /** Whether what is in front at an element's middle (or other things) is in front of all of it: four more hits inside it. */
   func coveredAll(_ one: Found, by answer: [String: Any]) async -> Bool {

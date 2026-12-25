@@ -111,7 +111,10 @@ func run() async {
       let frames = windowFrames(size, inUse: f.screen, others: [f.other])
       if frames != .otherScreen { asRead += all([mapFrames(w) { drawnRect($0, frames, f.screen) }]).compactMap { n in frameOf(n).map { (label(n), $0) } } }
     }
-    for n in f.named where min(n.frame.width, n.frame.height) >= 32 && screen.contains(CGPoint(x: n.frame.midX, y: n.frame.midY)) {
+    // (Not what is as large as the screen: the region under a menu that closes it, which a hit names wherever the menu is
+    // not, and the tree as read never holds.)
+    for n in f.named where min(n.frame.width, n.frame.height) >= 32 && screen.contains(CGPoint(x: n.frame.midX, y: n.frame.midY))
+      && !(n.frame.width >= screen.width - 1 && n.frame.height >= screen.height - 1) {
       let atMiddle = f.hit(CGPoint(x: n.frame.midX, y: n.frame.midY)).map { label($0) == n.label } ?? false
       guard atMiddle || asRead.contains(where: { $0.label == n.label && at($0.frame, n.frame) }) else { continue }
       check(shown.contains { $0.label == n.label && abs($0.frame.midX - n.frame.midX) <= 2 && abs($0.frame.midY - n.frame.midY) <= 2 },
@@ -119,7 +122,9 @@ func run() async {
     }
     // A widget whose only frame as read is the other screen's (it answers no hit at its middle) is placed beside the
     // icons found on its page: the small Maps widget, drawn at 544,144 open and 586,144 half open.
-    if let want = ["duo-open-home": CGPoint(x: 544, y: 144), "duo-book-home": CGPoint(x: 586, y: 144)][name] {
+    // (A Home screen laid out without that widget, as a phone Mac's Duo was, has its Maps an icon.)
+    let smallMaps = all(f.tree).contains { label($0) == "Maps" && frameOf($0).map { abs($0.width - 162) < 1 && abs($0.height - 185) < 1 } ?? false }
+    if smallMaps, let want = ["duo-open-home": CGPoint(x: 544, y: 144), "duo-book-home": CGPoint(x: 586, y: 144)][name] {
       check(shown.contains { $0.label == "Maps" && abs($0.frame.midX - want.x) <= 3 && abs($0.frame.midY - want.y) <= 3 }, "\(name): the small Maps widget at \(Int(want.x)),\(Int(want.y))")
     }
     // What is behind all of something in front is not listed: the dock behind the App Switcher's cards, the Home screen

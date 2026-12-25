@@ -76,6 +76,35 @@ test("an iPhone Duo's Home screen reads at the screen in use's points, its dock 
     // The App Switcher's cards on the inner screen, as drawn (they were in the panel's unturned points).
     const switcher = look("duo-open-switcher");
     assert.ok(near(at(switcher, "Settings"), [475, 328]), switcher);
+
+    // A phone Mac's fresh Duo (m7, December 25, 2026): no widget on the second page, whose icons start at the top, and the
+    // widgets drawn blank for the first minute open (a placeholder later: the half-open read). Open and half open listed
+    // only the dock under "Something is in front": the next page's icons, off the screen, stretched the Home screen's box
+    // over the dock's strip, and the widgets' own redacted text was taken for something in front of them.
+    const fresh = spawnSync(join(dir, "folds-test"), [fileURLToPath(new URL("fixtures/duo-phone-mac", import.meta.url)), join(dir, "fresh")], { encoding: "utf8" });
+    assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
+    assert.match(fresh.stdout, /folds: all passed/);
+    const freshLook = (name: string) => render(snapshot(JSON.parse(readFileSync(join(dir, "fresh", `${name}.json`), "utf8"))));
+    for (const [posture, x] of [["open", 0], ["book", 42]] as const) {
+      const home = freshLook(`duo-${posture}-home`);
+      assert.doesNotMatch(home, /Something is in front/, home);
+      assert.deepEqual(at(home, "Safari"), [[903, 348]], home);
+      assert.equal(at(home, "Messages").length, 1, home);
+      // Where the screenshot draws them: the icons from the top of the right page, the widgets on the left.
+      for (const [name, ix, iy] of [["Photos", 588, 95], ["News", 764, 95], ["Health", 500, 193], ["Settings", 764, 193], ["Calendar", 238, 144], ["Reminders", 150, 340], ["Batteries", 326, 340]] as const) {
+        const wx = ix < 450 ? ix - (posture === "book" ? 10 : 0) : ix + x;
+        assert.ok(near(at(home, name), [wx, iy]), `${posture}: ${name} near ${wx},${iy}:\n${home}`);
+      }
+    }
+    const freshMenu = freshLook("duo-open-home-menu");
+    assert.ok(near(at(freshMenu, "Edit Home Screen"), [674, 268]), freshMenu);
+    assert.ok(near(at(freshMenu, "Remove App"), [674, 310]), freshMenu);
+    for (const hidden of ["Health", "Siri", "Reminders", "Batteries"]) assert.equal(at(freshMenu, hidden).length, 0, freshMenu);
+    const freshClosed = freshLook("duo-closed-home");
+    assert.doesNotMatch(freshClosed, /Something is in front/, freshClosed);
+    assert.deepEqual(at(freshClosed, "Safari"), [[418, 352]], freshClosed);
+    assert.ok(near(at(freshClosed, "Settings"), [321, 194]), freshClosed);
+    assert.ok(near(at(freshLook("duo-open-switcher"), "Settings"), [476, 328]));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
