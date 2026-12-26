@@ -1873,13 +1873,21 @@ func main() async {
 
 // MARK: Screenshots
 
-/** The screen in use: a PNG at its full size to png_path, and or a JPEG sized to points (width, height) inline or to path. */
+/**
+ * The screen in use: a PNG at its full size to png_path, and or a JPEG sized to points (width, height) inline or to path.
+ * From the screen's own buffer wherever it is plain 8-bit BGRA, whose bytes are the screen's sRGB values (simctl's
+ * screenshot has them as they are). FBSimulatorControl's screenshot takes them for the display's Display P3 and
+ * converts, which saturates every colour (an sRGB orange 204,102,51 came out 219,94,31): it is kept only for a buffer
+ * of another format.
+ */
 @MainActor
 func screenshot(_ simulator: FBSimulator, _ req: [String: Any], _ t0: Date, _ answer: inout [String: Any]) async throws {
   var size: (Double, Double)? = nil
   if let w = req["width"] as? Double, let h = req["height"] as? Double { size = (w, h) }
-  if let slot = foldSlot() ?? (screenGeometry.turned ? screens.applied : nil) {
-    // A foldable, or a one-screen phone whose app is turned: the screen in use's own buffer, turned as drawn; no other process.
+  if let slot = foldSlot() ?? ((screenGeometry.turned || isPlainBuffer(screens?.applied.watcher.currentSurface())) ? screens.applied : nil) {
+    // A foldable, a one-screen phone whose app is turned, or one whose buffer is plain BGRA: the screen in use's own
+    // buffer, turned as drawn; no other process.
+    answer["source"] = "buffer"
     guard let surface = slot.watcher.currentSurface() else { throw EngineError(message: "the \(slot.role) screen has no picture yet") }
     let full = try drawnPicture(surface, slot.geometry)
     answer["capture_ms"] = ms(t0)
@@ -1901,6 +1909,7 @@ func screenshot(_ simulator: FBSimulator, _ req: [String: Any], _ t0: Date, _ an
   }
   let png = try await simulator.takeScreenshot(format: .png)
   let shotMs = ms(t0)
+  answer["source"] = "framebuffer"
   // The screen at full size to a file (png_path), alone or beside the JPEG.
   if let file = req["png_path"] as? String {
     let opaque = try opaquePNG(png)

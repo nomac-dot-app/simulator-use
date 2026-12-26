@@ -37,6 +37,12 @@ func surfaceImage(_ surface: IOSurface) -> CGImage? {
                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
 }
 
+/** Whether a screen's buffer is plain 8-bit BGRA, the format surfaceImage reads as it is. */
+func isPlainBuffer(_ surface: IOSurface?) -> Bool {
+  guard let surface else { return false }
+  return IOSurfaceGetPixelFormat(unsafeBitCast(surface, to: IOSurfaceRef.self)) == kCVPixelFormatType_32BGRA
+}
+
 /** The screen as drawn (turned as the guest turns it), optionally scaled to size: an opaque image. */
 func drawnPicture(_ surface: IOSurface, _ geometry: ScreenGeometry, size: CGSize? = nil) throws -> CGImage {
   guard let image = surfaceImage(surface) else { throw EngineError(message: "the screen buffer can't be read") }
