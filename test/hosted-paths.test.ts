@@ -51,8 +51,8 @@ function stage() {
   writeFileSync(join(checkout, ".git", "config"), '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://github.com/example/my-demo-app.git\n');
   writeFileSync(join(checkout, "My Demo App", "ContentView.swift"), "let x = undefinedName\n");
   writeFileSync(join(checkout, "My Demo AppTests", "LoginTests.swift"), "XCTAssertEqual(1, 2)\n");
-  // xcodebuild: the project's one scheme; a test run writes its result bundle and fails; a build fails on two errors,
-  // one in the project and one in a package checked out into the build cache.
+  // xcodebuild: the project's one scheme; a test run builds for testing, then writes its result bundle and fails; a build
+  // fails on two errors, one in the project and one in a package checked out into the build cache.
   writeFileSync(join(bin, "xcodebuild"), `#!/bin/bash
 args=("$@")
 for ((i = 0; i < \${#args[@]}; i++)); do
@@ -64,6 +64,7 @@ for ((i = 0; i < \${#args[@]}; i++)); do
 done
 if [ -n "$list" ]; then echo '{"project":{"name":"My Demo App","schemes":["My Demo App"]}}'; exit 0; fi
 echo "Build description signature: 77d399584a46e3e1e33b2368a952f031"
+if [ "\${args[\${#args[@]} - 1]}" = build-for-testing ]; then echo "** TEST BUILD SUCCEEDED **"; exit 0; fi
 echo "CompileSwift normal arm64 $SU_TEST_CHECKOUT/My Demo App/ContentView.swift (in target 'My Demo App' from project 'My Demo App')"
 echo "    cd $SU_TEST_CHECKOUT"
 if [ -n "$bundle" ]; then
