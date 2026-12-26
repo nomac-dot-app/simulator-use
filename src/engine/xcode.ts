@@ -615,7 +615,10 @@ export type BuildResult = { ok: boolean; errors: Issue[]; warnings: number; log:
 
 /** How long a build may print nothing and use no processor before it counts as stopped for good. */
 const HUNG_AFTER_MS = 60_000;
-/** A test run's build: longer, as installing the app and starting the tests is as silent. Not once its tests started. */
+/**
+ * A test run's start (xcodebuild test's after its build, test-without-building's from the first), longer: installing the
+ * app and starting the tests is as silent. Not once its tests started.
+ */
 const TESTS_HUNG_AFTER_MS = 600_000;
 /** A build that hangs is started again this many times: each goes on from what the one before it had built. */
 const HUNG_RESTARTS = 4;
@@ -710,7 +713,11 @@ export async function keepNewest(dir: string, pattern: RegExp, keep: number): Pr
   for (const name of names.slice(keep)) await rm(join(dir, name), { recursive: true, force: true }).catch(() => undefined);
 }
 
-type BuildOptions = { configuration?: string; clean?: boolean; action?: "build" | "test"; extra?: string[]; xcode?: Xcode; destination?: string; onLine?: (line: string) => void; onCancel?: (cancel: () => void) => void; freshPackages?: boolean };
+/**
+ * action: build-for-testing and test-without-building are a test run's two halves (tests_run); log: the log to write to,
+ * added to (tests_run's two halves share one), else a new one named for the action and the time.
+ */
+type BuildOptions = { configuration?: string; clean?: boolean; action?: "build" | "test" | "build-for-testing" | "test-without-building"; extra?: string[]; xcode?: Xcode; destination?: string; onLine?: (line: string) => void; onCancel?: (cancel: () => void) => void; freshPackages?: boolean; log?: string };
 
 /**
  * One build. On NoMac's phone host the account's workspace has room first, this build's cache is never cleared under
@@ -760,7 +767,8 @@ async function buildRun(project: Project, scheme: string, udid: string, options:
   const derived = derivedDataFor(project, options.xcode);
   await mkdir(derived, { recursive: true });
   await keepNewest(derived, /^(build|test)-\d+\.log$/, 9);
-  const log = join(derived, `${options.action ?? "build"}-${Date.now()}.log`);
+  const action = options.action ?? "build";
+  const log = options.log ?? join(derived, `${action}-${Date.now()}.log`);
   const packages = packageArgs(project, options.xcode, options.freshPackages);
   const args = [
     project.kind === "workspace" ? "-workspace" : "-project",
@@ -779,10 +787,10 @@ async function buildRun(project: Project, scheme: string, udid: string, options:
     ...(setting("HOSTED") ? ["-skipMacroValidation", "-skipPackagePluginValidation"] : []),
     ...(options.extra ?? []),
     ...(options.clean ? ["clean"] : []),
-    options.action ?? "build",
+    action,
   ];
   const started = Date.now();
-  const out = createWriteStream(log);
+  const out = createWriteStream(log, { flags: options.log ? "a" : "w" });
   // Its own process group, so a cancel stops the compilers it started too.
   const [command, commandArgs] = buildCommand(args);
   const child = spawn(command, commandArgs, { cwd: project.dir, detached: true, stdio: ["ignore", "pipe", "pipe"], env: xcodeEnv(options.xcode) });
@@ -800,8 +808,10 @@ async function buildRun(project: Project, scheme: string, udid: string, options:
   });
   // Looked at only while the build is silent: hung when its processes used no processor since the silence was first seen. A sum
   // that fell is work too: a compiler ended, and took its time with it.
-  const after = Number(setting("BUILD_HUNG_MS")) || (options.action === "test" ? TESTS_HUNG_AFTER_MS : HUNG_AFTER_MS);
-  let heard = Date.now(), idle: { since: number; work: number } | undefined, hung = false, building = false;
+  const tests = action === "test" || action === "test-without-building";
+  const after = Number(setting("BUILD_HUNG_MS")) || (tests ? TESTS_HUNG_AFTER_MS : HUNG_AFTER_MS);
+  // test-without-building is watched from its start, as xcodebuild test is from its build's start, until its tests start.
+  let heard = Date.now(), idle: { since: number; work: number } | undefined, hung = false, building = action === "test-without-building";
   const watch = setInterval(() => {
     if (!building || hung || cancelled || Date.now() - heard < after / 4) return;
     void run("ps", ["-axo", "pid=,ppid=,time=,comm="], { timeoutMs: 10_000 }).then(({ stdout }) => {
@@ -829,7 +839,7 @@ async function buildRun(project: Project, scheme: string, udid: string, options:
     for (const line of lines) {
       options.onLine?.(line);
       if (BUILD_BEGAN.test(line)) building = true;
-      else if (building && options.action === "test" && TESTS_BEGAN.test(line)) building = false;
+      else if (building && tests && TESTS_BEGAN.test(line)) building = false;
       if (line.trim()) {
         tail.push(line.length > 200 ? `${line.slice(0, 199)}…` : line);
         if (tail.length > 8) tail.shift();
