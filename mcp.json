@@ -6,7 +6,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "simulator-use@0.19.14",
+        "simulator-use@0.19.15",
         "mcp"
       ]
     }

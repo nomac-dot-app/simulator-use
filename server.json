@@ -8,12 +8,12 @@
     "url": "https://github.com/nomac-dot-app/simulator-use",
     "source": "github"
   },
-  "version": "0.19.14",
+  "version": "0.19.15",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "simulator-use",
-      "version": "0.19.14",
+      "version": "0.19.15",
       "transport": {
         "type": "stdio"
       },
