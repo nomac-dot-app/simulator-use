@@ -119,6 +119,18 @@ test("labels from the app are quoted, so a newline in one can't start a fake lin
   assert.match(out, /^text "Hi\\nbutton \\"Pay\\" @1,1" @201,120$/m);
 });
 
+test("the lock screen: named as such, dark or awake, with how to unlock, and not the keyboard of the app behind it", () => {
+  // Real iOS 27.2 trees (December 26, 2026): Safari with its address bar's keyboard up, then Device > Lock, then one home.
+  for (const name of ["ios27-lock-screen-dark", "ios27-lock-screen"]) {
+    const out = look(name);
+    assert.match(out, /^Lock screen · iPhone 17 Pro \(iOS 26\.5\)$/m, name);
+    assert.match(out, /^On the lock screen, home goes back to what was open, an app or the Home screen/m, name);
+    assert.doesNotMatch(out, /^Home screen|^keyboard: shown/m, name);
+    assert.equal(snapshot(fixture(name)).keyboard, false, name);
+  }
+  assert.doesNotMatch(look("home-screen"), /Lock screen|locked/);
+});
+
 test("the home screen: named as such, app icons inside zero-size pages, no status bar", () => {
   // App names from the developer's own Simulator are replaced with "Sample N" in this fixture.
   const out = look("home-screen");
