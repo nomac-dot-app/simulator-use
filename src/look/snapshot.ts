@@ -389,8 +389,13 @@ function appName(app: AxNode, roots: AxNode[], modal?: string): string {
   const card = [...walkAll(roots)].find((n) => text(n.AXUniqueId).startsWith("card:"));
   const name = card ? text(card.AXLabel) : "";
   if (modal === "alert") return name ? `${name} · system alert` : "System alert";
+  // The Lock Screen is SpringBoard's Cover Sheet, dark or awake. Named the Home screen until December 26, 2026, it made an
+  // agent that locked the phone and pressed home once (which only wakes it) launch its app again, though it never closed.
+  if (!name && [...walkAll(roots)].some((n) => n.AXUniqueId === "SBCoverSheetWindow")) return LOCK_SCREEN;
   return name ? `${name} · system screen` : "Home screen";
 }
+
+const LOCK_SCREEN = "Lock screen";
 
 /**
  * The tree without what the engine found behind another part of it (AxNode.behind): it is not on the glass. And a group
@@ -444,7 +449,8 @@ export function snapshot(tree: AxNode | AxNode[]): Snapshot {
 
   // An on-screen keyboard covers the bottom of the screen, tab bar included; its own bottom row (Emoji,
   // Dictate) sits outside its groups on iOS 27, so everything whose middle is under it is left out.
-  const keyboard = keyboardFrame(roots, screen, Boolean(app.placement));
+  // The Lock Screen covers the keyboard of the app behind it, which stays in the tree.
+  const keyboard = result.app === LOCK_SCREEN ? undefined : keyboardFrame(roots, screen, Boolean(app.placement));
   result.keyboard = Boolean(keyboard);
   if (keyboard) result.keyboardTop = Math.round(keyboard.y);
   const bottom = keyboard ? keyboard.y : screen.y + screen.height;
@@ -655,6 +661,8 @@ export function render(snap: Snapshot, options: RenderOptions = {}): string {
   if (snap.turned) lines.push("This app is turned to landscape on an upright phone: positions are as the app is drawn, as in a screenshot.");
   if (snap.modal === "alert") lines.push("An alert is in front: answer it with one of its buttons.");
   else if (snap.modal === "screen") lines.push("Something is in front (a sheet, menu or full-screen view); the screen behind it is not listed.");
+  // Notification Center, pulled down, is the same Cover Sheet: what home does is true of both.
+  if (snap.app === LOCK_SCREEN) lines.push("On the lock screen, home goes back to what was open, an app or the Home screen (on a dark screen the first home only wakes it).");
   const max = options.maxLines ?? 150;
   for (const e of elements.slice(0, max)) lines.push(line(e));
   if (elements.length > max) lines.push(`… ${elements.length - max} more; use find to narrow`);
